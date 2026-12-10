@@ -45,7 +45,18 @@ const acoesSugestao = [
   'sugerir_carga',
   'ajustar_plano',
   'trocar_exercicio',
+  'revisar_divisao',
   'observar',
+];
+
+/// Fontes de dados que uma evidência pode citar além de sessão/exercício
+/// (números agregados que o próprio app calculou).
+const dadosEvidencia = [
+  'volumeSemanalPorMusculo',
+  'frequenciaPorMusculo',
+  'tendenciaMedidas',
+  'revisaoDivisao',
+  'equivalentes',
 ];
 
 /// Ações que o app sabe aplicar. As outras são só informativas.
@@ -59,6 +70,12 @@ const camposPlanoAjustaveis = [
 ];
 
 const tiposAvaliacao = ['semana', 'revisao', 'montar'];
+
+/// 'semanal' é o relatório automático (todas as fichas juntas). Não aparece
+/// nos botões da tela Personal.
+const tipoSemanal = 'semanal';
+const maxSugestoesSemanal = 3;
+const semanasRevisaoDivisao = 6;
 
 /// Mapeamento conservador por nome EXATO (normalizado). Se o nome não está
 /// aqui e o exercício não tem músculo confirmado no planejamento, o volume
@@ -293,6 +310,448 @@ class ResumoIA {
 
     return pedido;
   }
+
+
+  // -------------------------------------------------------------------------
+  // Relatório semanal automático (todas as fichas juntas)
+  // -------------------------------------------------------------------------
+
+  /// Pedido do relatório semanal. O CÓDIGO calcula todos os números aqui
+  /// (planejado x realizado, séries comparadas uma a uma, volume, frequência,
+  /// tendência das medidas); a IA só interpreta. O que falta fica
+  /// "desconhecido". Janela: 4 semanas de calendário (seg-dom), a atual
+  /// incluída, para um treino sincronizado com atraso cair na semana certa.
+  static _J montarSemanal({
+    required String avaliacaoId,
+    required DateTime agora,
+    required List<_J> fichas,
+    required List<_J> resultados,
+    required List<_J> esforco,
+    required Map<String, Map<String, _J>> planosPorFicha,
+    required Map<String, List<_J>> versoes,
+    required Map<String, String> musculosConfirmados,
+    required _J? perfil,
+    required int? idade,
+    required List<_J> medidas,
+    int? ultimaRevisaoDivisaoMs,
+  }) {
+    final inicioJanela = _segunda(agora).subtract(const Duration(days: 21));
+    final inicioMs = inicioJanela.millisecondsSinceEpoch;
+
+    final esf = <String, _J>{};
+    for (final e in esforco) {
+      esf['${e['resultadoId']}|${e['exercicioId']}|${e['serie']}'] = e;
+    }
+
+    final naJanela = resultados
+        .where((r) => (_int(r['inicio']) ?? 0) >= inicioMs)
+        .toList()
+      ..sort((a, b) =>
+          (_int(a['inicio']) ?? 0).compareTo(_int(b['inicio']) ?? 0));
+
+    // Semanas de calendário.
+    final semanas = <_J>[];
+    for (var i = 0; i < 4; i++) {
+      final ini = inicioJanela.add(Duration(days: 7 * i));
+      final fim = ini.add(const Duration(days: 7));
+      final dela = naJanela.where((r) {
+        final t = _int(r['inicio']) ?? 0;
+        return t >= ini.millisecondsSinceEpoch && t < fim.millisecondsSinceEpoch;
+      }).toList();
+      final porFicha = <String, int>{};
+      for (final r in dela) {
+        porFicha['${r['fichaId']}'] = (porFicha['${r['fichaId']}'] ?? 0) + 1;
+      }
+      semanas.add({
+        'inicio': _dia(ini.millisecondsSinceEpoch),
+        'sessoes': dela.length,
+        'sessoesPorFicha': porFicha,
+        'atual': i == 3,
+      });
+    }
+
+    final inicios = <String, int>{
+      for (final r in naJanela) '${r['id']}': _int(r['inicio']) ?? 0,
+    };
+    final sessoesPedido = <_J>[];
+    final exercicios = <_J>[];
+    final fichasResumo = <_J>[];
+    final idsVistos = <String>{};
+    var idsRepetidos = 0;
+    var truncado = false;
+
+    for (final f in fichas) {
+      final fid = f['id'] as String;
+      final doFicha = naJanela.where((r) => r['fichaId'] == fid).toList();
+      final usadas =
+          doFicha.length > 8 ? doFicha.sublist(doFicha.length - 8) : doFicha;
+      for (final r in usadas) {
+        sessoesPedido.add({
+          'id': r['id'],
+          'fichaId': fid,
+          'data': _dia(_int(r['inicio']) ?? 0),
+          'duracaoMin': ((_int(r['duracaoMs']) ?? 0) / 60000).round(),
+          'semanaInicio':
+              _dia(_segunda(DateTime.fromMillisecondsSinceEpoch(_int(r['inicio']) ?? 0))
+                  .millisecondsSinceEpoch),
+        });
+      }
+
+      final diretos = <String>{};
+      var semMusculo = 0;
+      final naSemana = doFicha.where((r) {
+        return (_int(r['inicio']) ?? 0) >=
+            inicioJanela.add(const Duration(days: 21)).millisecondsSinceEpoch;
+      }).length;
+
+      for (final ex in (f['exercicios'] as List).cast<Map>()) {
+        final exId = ex['id'] as String;
+        if (!idsVistos.add(exId)) {
+          idsRepetidos++;
+          continue;
+        }
+        if (exercicios.length >= 60) {
+          truncado = true;
+          continue;
+        }
+        final resumo = _resumoExercicio(
+          ex: Map<String, dynamic>.from(ex),
+          plano: planosPorFicha[fid]?[exId],
+          sessoes: usadas,
+          esforco: esf,
+        );
+        final mus = _musculosDoExercicio(
+            exId, '${ex['nome']}', musculosConfirmados);
+        if (mus is Map) {
+          diretos.addAll((mus['diretos'] as List).cast<String>());
+        } else {
+          semMusculo++;
+        }
+        final sess = (resumo['sessoes'] as List).cast<_J>();
+        _planejadoVsFeito(sess, exId, versoes[fid], inicios,
+            resumo['plano'] is Map ? resumo['plano'] as Map : null);
+        resumo['fichaId'] = fid;
+        resumo['musculos'] = mus;
+        resumo['comparacaoSeries'] = _compararSeries(
+            sess.where((x) => x['series'] is List).toList());
+        exercicios.add(resumo);
+      }
+
+      fichasResumo.add({
+        'id': fid,
+        'nome': f['nome'],
+        'sessoesNaSemanaAtual': naSemana,
+        'sessoesNas4Semanas': doFicha.length,
+        'versoesDaFichaNaJanela': (versoes[fid] ?? const <_J>[])
+            .where((v) => (_int(v['desde']) ?? 0) >= inicioMs)
+            .length,
+        'musculosDiretos': diretos.toList()..sort(),
+        'exerciciosSemMusculoConhecido': semMusculo,
+      });
+    }
+
+    // Equivalentes: mesmo nome em fichas diferentes. O app não sabe se é o
+    // mesmo equipamento; por isso vai marcado e a IA deve tratar com cautela.
+    final porNome = <String, List<_J>>{};
+    for (final e in exercicios) {
+      porNome.putIfAbsent(normalizarNome('${e['nome']}'), () => []).add(e);
+    }
+    final equivalentes = <_J>[];
+    for (final g in porNome.entries) {
+      final fichasDoGrupo = {for (final e in g.value) e['fichaId']};
+      if (g.value.length < 2 || fichasDoGrupo.length < 2) continue;
+      final juntas = <_J>[
+        for (final e in g.value)
+          for (final x in (e['sessoes'] as List).cast<_J>())
+            if (x['series'] is List) {...x, 'fichaId': e['fichaId']},
+      ]..sort((a, b) {
+          final c = '${a['data']}'.compareTo('${b['data']}');
+          return c != 0 ? c : '${a['sessaoId']}'.compareTo('${b['sessaoId']}');
+        });
+      equivalentes.add({
+        'nome': g.key,
+        'criterio': 'mesmo_nome',
+        'aviso': 'Mesmo nome em fichas diferentes; o app não confirma que '
+            'seja o mesmo equipamento.',
+        'exercicios': [
+          for (final e in g.value)
+            {'exercicioId': e['exercicioId'], 'fichaId': e['fichaId']},
+        ],
+        'comparacaoSeries': _compararSeries(juntas),
+      });
+    }
+
+    // Último treino conhecido (qualquer data) e semanas desde a última revisão.
+    int? ultimoMs;
+    int? primeiroMs;
+    for (final r in resultados) {
+      final t = _int(r['inicio']);
+      if (t == null) continue;
+      if (ultimoMs == null || t > ultimoMs) ultimoMs = t;
+      if (primeiroMs == null || t < primeiroMs) primeiroMs = t;
+    }
+
+    final corpo = _corpo(medidas);
+    corpo['tendencia'] = {
+      for (final k in const ['pesoKg', 'gorduraPct', 'cinturaCm'])
+        k: corpo[k] is List
+            ? _tendenciaMedida((corpo[k] as List).cast<Map>())
+            : 'desconhecido',
+    };
+
+    return {
+      'versao': 1,
+      'avaliacaoId': avaliacaoId,
+      'tipo': tipoSemanal,
+      'geradoEm': agora.toUtc().toIso8601String(),
+      'ultimoTreino': ultimoMs == null ? 'desconhecido' : _dia(ultimoMs),
+      'perfil': _perfilSeguro(perfil, idade),
+      'corpo': corpo,
+      'periodo': {
+        'tipo': 'quatro_semanas_de_calendario',
+        'inicio': _dia(inicioMs),
+        'fim': _dia(agora.millisecondsSinceEpoch),
+        'sessoesNaJanela': naJanela.length,
+        'sessoesNaSemanaAtual': semanas.last['sessoes'],
+        'semanas': semanas,
+        'truncado': truncado,
+        'exerciciosIgnoradosPorIdRepetido': idsRepetidos,
+      },
+      'fichas': fichasResumo,
+      'sessoes': sessoesPedido,
+      'exercicios': exercicios,
+      'equivalentes': equivalentes,
+      'volumeSemanalPorMusculo': _volumeSemanal(
+        resultados: resultados,
+        agora: agora,
+        musculosConfirmados: musculosConfirmados,
+        semanas: 4,
+      ),
+      'frequenciaPorMusculo': _frequenciaMusculos(
+        resultados: naJanela,
+        inicioJanela: inicioJanela,
+        musculosConfirmados: musculosConfirmados,
+      ),
+      'revisaoDivisao': _revisaoDivisao(
+        agora: agora,
+        ultimaRevisaoMs: ultimaRevisaoDivisaoMs,
+        primeiroTreinoMs: primeiroMs,
+        fichas: fichasResumo,
+      ),
+    };
+  }
+
+  /// Músculos diretos/indiretos de um exercício, ou "desconhecido".
+  static dynamic _musculosDoExercicio(
+      String exId, String nome, Map<String, String> confirmados) {
+    final confirmado = confirmados[exId];
+    final padrao = _mapaMusculos[normalizarNome(nome)];
+    if (confirmado != null && musculosIA.containsKey(confirmado)) {
+      return {
+        'diretos': [confirmado],
+        'indiretos': padrao == null
+            ? <String>[]
+            : padrao[1].where((m) => m != confirmado).toList(),
+        'origem': 'planejamento',
+      };
+    }
+    if (padrao != null) {
+      return {
+        'diretos': padrao[0],
+        'indiretos': padrao[1],
+        'origem': 'nome_do_exercicio',
+      };
+    }
+    return 'desconhecido';
+  }
+
+  /// Versão da ficha que valia no instante [inicioMs] (a última com
+  /// desde <= inicio), ou null se o treino é anterior a qualquer versão
+  /// conhecida: aí não se sabe o que estava planejado.
+  static _J? _versaoEm(List<_J>? versoes, int inicioMs) {
+    _J? achada;
+    for (final v in versoes ?? const <_J>[]) {
+      if ((_int(v['desde']) ?? 0) <= inicioMs) achada = v;
+    }
+    return achada;
+  }
+
+  /// Planejado x realizado por sessão (acrescenta 'planejadoVsFeito').
+  /// O planejado vem da ficha VIGENTE NO DIA do treino, não da de hoje.
+  static void _planejadoVsFeito(List<_J> sessoes, String exId,
+      List<_J>? versoes, Map<String, int> inicios, Map? plano) {
+    for (final s in sessoes) {
+      final series = s['series'];
+      if (series is! List) {
+        s['planejadoVsFeito'] = 'desconhecido';
+        continue;
+      }
+      final lista = series.cast<Map>();
+      final cargas = lista.map((x) => _num(x['cargaKg'])).whereType<double>();
+
+      final ini = inicios['${s['sessaoId']}'];
+      final versao = ini == null ? null : _versaoEm(versoes, ini);
+      Map? exVersao;
+      if (versao != null) {
+        final exs = ((versao['ficha'] as Map)['exercicios'] as List).cast<Map>();
+        for (final e in exs) {
+          if (e['id'] == exId) exVersao = e;
+        }
+      }
+
+      s['planejadoVsFeito'] = {
+        'fichaVigenteDesde':
+            versao == null ? 'desconhecido' : _dia(_int(versao['desde']) ?? 0),
+        'seriesPlanejadas': exVersao == null
+            ? 'desconhecido'
+            : (_int(exVersao['series']) ?? 'desconhecido'),
+        'repsPlanejadas': exVersao == null
+            ? 'desconhecido'
+            : (_int(exVersao['reps']) ?? 'desconhecido'),
+        'cargaPlanejadaKg': exVersao == null
+            ? 'desconhecido'
+            : (_num(exVersao['carga']) ?? 'desconhecido'),
+        'seriesFeitas': lista.length,
+        'repsFeitas': [for (final x in lista) _int(x['reps']) ?? 'desconhecido'],
+        'cargaMaxUsadaKg': cargas.isEmpty
+            ? 'desconhecido'
+            : cargas.reduce((a, b) => a > b ? a : b),
+        // O plano de hipertrofia (faixa de reps) não é versionado: é o de hoje.
+        'faixaDoPlanoAtual': plano != null &&
+                _int(plano['repsMin']) != null &&
+                _int(plano['repsMax']) != null
+            ? {'min': _int(plano['repsMin']), 'max': _int(plano['repsMax'])}
+            : 'desconhecido',
+      };
+    }
+  }
+
+  /// Dias por semana em que cada músculo recebeu série DIRETA.
+  static _J _frequenciaMusculos({
+    required List<_J> resultados,
+    required DateTime inicioJanela,
+    required Map<String, String> musculosConfirmados,
+  }) {
+    final semanas = <String, Map<String, Set<String>>>{};
+    var total = 0, mapeadas = 0;
+    for (final r in resultados) {
+      final ini = _int(r['inicio']);
+      final series = r['seriesRealizadas'];
+      if (ini == null || series is! List) continue;
+      final dia = _dia(ini);
+      final sem = _dia(_segunda(DateTime.fromMillisecondsSinceEpoch(ini))
+          .millisecondsSinceEpoch);
+      for (final s in series) {
+        if (s is! Map) continue;
+        total++;
+        final mus = _musculosDoExercicio(
+            '${s['exercicioId']}', '${s['exercicioNome']}', musculosConfirmados);
+        if (mus is! Map) continue;
+        mapeadas++;
+        for (final m in (mus['diretos'] as List).cast<String>()) {
+          semanas
+              .putIfAbsent(sem, () => {})
+              .putIfAbsent(m, () => <String>{})
+              .add(dia);
+        }
+      }
+    }
+    if (total == 0 || mapeadas == 0) {
+      return {
+        'status': 'indisponivel',
+        'motivo': total == 0
+            ? 'Sem séries detalhadas no período.'
+            : 'Nenhum exercício com músculo conhecido.',
+      };
+    }
+    final chaves = semanas.keys.toList()..sort();
+    final media = <String, double>{};
+    final musculos = <String>{for (final m in semanas.values) ...m.keys};
+    for (final m in musculos) {
+      final dias = [for (final c in chaves) semanas[c]![m]?.length ?? 0];
+      media[m] = double.parse(
+          (dias.fold<int>(0, (a, b) => a + b) / 4).toStringAsFixed(2));
+    }
+    return {
+      'status': 'ok',
+      'semanas': [
+        for (final c in chaves)
+          {
+            'semanaInicio': c,
+            'diasPorMusculo': {
+              for (final e in semanas[c]!.entries) e.key: e.value.length,
+            },
+          },
+      ],
+      'mediaDiasPorSemana': media,
+    };
+  }
+
+  static _J _revisaoDivisao({
+    required DateTime agora,
+    required int? ultimaRevisaoMs,
+    required int? primeiroTreinoMs,
+    required List<_J> fichas,
+  }) {
+    int? semanasDesde;
+    var devida = false;
+    var motivo = 'em_dia';
+    final limite = semanasRevisaoDivisao * 7;
+    if (ultimaRevisaoMs != null) {
+      final d = agora
+          .difference(DateTime.fromMillisecondsSinceEpoch(ultimaRevisaoMs))
+          .inDays;
+      semanasDesde = d ~/ 7;
+      if (d >= limite) {
+        devida = true;
+        motivo = 'prazo';
+      }
+    } else if (primeiroTreinoMs != null) {
+      final d = agora
+          .difference(DateTime.fromMillisecondsSinceEpoch(primeiroTreinoMs))
+          .inDays;
+      if (d >= limite) {
+        devida = true;
+        motivo = 'nunca_revisada';
+      }
+    }
+    return {
+      'devida': devida,
+      'motivo': motivo,
+      'semanasDesdeUltima': semanasDesde ?? 'desconhecido',
+      'intervaloSemanas': semanasRevisaoDivisao,
+      'divisaoAtual': [
+        for (final f in fichas)
+          {'ficha': f['nome'], 'musculosDiretos': f['musculosDiretos']},
+      ],
+    };
+  }
+
+  static dynamic _tendenciaMedida(List<Map> serie) {
+    if (serie.length < 2) return 'desconhecido';
+    final a = serie.first, b = serie.last;
+    final va = _num(a['valor']), vb = _num(b['valor']);
+    final da = DateTime.tryParse('${a['data']}');
+    final db = DateTime.tryParse('${b['data']}');
+    if (va == null || vb == null || da == null || db == null) {
+      return 'desconhecido';
+    }
+    final dias = db.difference(da).inDays;
+    final delta = double.parse((vb - va).toStringAsFixed(2));
+    return {
+      'primeiro': {'data': a['data'], 'valor': va},
+      'ultimo': {'data': b['data'], 'valor': vb},
+      'variacao': delta,
+      'dias': dias,
+      'variacaoPorSemana':
+          dias > 0 ? double.parse((delta / dias * 7).toStringAsFixed(2)) : 'desconhecido',
+      'medidas': serie.length,
+    };
+  }
+
+  /// Versões públicas (usadas no envio do histórico ao servidor).
+  static _J planoPublicoParaEnvio(_J p) => _planoPublico(p);
+  static _J perfilSeguroParaEnvio(_J? p, int? idade) => _perfilSeguro(p, idade);
 
   static _J _perfilSeguro(_J? p, int? idade) {
     dynamic d(dynamic v) => v ?? 'desconhecido';
@@ -602,6 +1061,105 @@ class ResumoIA {
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// Comparação série a série
+// ---------------------------------------------------------------------------
+
+/// Compara as DUAS últimas sessões com séries detalhadas, série por série
+/// (não só a carga máxima). Cada item de [sessoes] traz sessaoId, data,
+/// series [{n, reps, cargaKg}] e rirUltimaSerie. Dado ausente = desconhecido.
+_J _compararSeries(List<_J> sessoes) {
+  if (sessoes.length < 2) {
+    return {
+      'status': 'insuficiente',
+      'detalhe': 'Menos de 2 sessões com séries detalhadas.',
+    };
+  }
+  final a = sessoes[sessoes.length - 2];
+  final b = sessoes[sessoes.length - 1];
+  final sa = (a['series'] as List).cast<Map>();
+  final sb = (b['series'] as List).cast<Map>();
+  final n = sa.length > sb.length ? sa.length : sb.length;
+
+  final linhas = <_J>[];
+  var melhores = 0, piores = 0, iguais = 0, semComparar = 0;
+
+  for (var i = 0; i < n; i++) {
+    final x = i < sa.length ? sa[i] : null;
+    final y = i < sb.length ? sb[i] : null;
+    if (x == null || y == null) {
+      semComparar++;
+      linhas.add({
+        'n': i + 1,
+        'antes': x == null ? 'ausente' : _paraLinha(x),
+        'agora': y == null ? 'ausente' : _paraLinha(y),
+        'resultado': 'serie_ausente',
+      });
+      continue;
+    }
+    final ra = _int(x['reps']), rb = _int(y['reps']);
+    final ca = _num(x['cargaKg']), cb = _num(y['cargaKg']);
+    String resultado;
+    if (ra == null || rb == null || ca == null || cb == null) {
+      resultado = 'desconhecido';
+      semComparar++;
+    } else if ((ca - cb).abs() > 0.01) {
+      resultado = cb > ca ? 'carga_maior' : 'carga_menor';
+      semComparar++;
+    } else if (rb > ra) {
+      resultado = 'mais_reps';
+      melhores++;
+    } else if (rb < ra) {
+      resultado = 'menos_reps';
+      piores++;
+    } else {
+      resultado = 'igual';
+      iguais++;
+    }
+    linhas.add({
+      'n': i + 1,
+      'antes': _paraLinha(x),
+      'agora': _paraLinha(y),
+      if (ra != null && rb != null) 'variacaoReps': rb - ra,
+      if (ca != null && cb != null)
+        'variacaoCargaKg': double.parse((cb - ca).toStringAsFixed(2)),
+      'resultado': resultado,
+    });
+  }
+
+  String status;
+  if (melhores + piores + iguais == 0) {
+    status = 'nao_comparavel';
+  } else if (melhores > 0 && piores == 0) {
+    status = 'subindo';
+  } else if (piores > 0 && melhores == 0) {
+    status = 'caindo';
+  } else if (melhores > 0 && piores > 0) {
+    status = 'misto';
+  } else {
+    status = 'estavel';
+  }
+
+  return {
+    'status': status,
+    'sessaoAnterior': {'sessaoId': a['sessaoId'], 'data': a['data']},
+    'sessaoAtual': {'sessaoId': b['sessaoId'], 'data': b['data']},
+    'series': linhas,
+    'seriesMaisReps': melhores,
+    'seriesMenosReps': piores,
+    'seriesIguais': iguais,
+    'seriesNaoComparaveis': semComparar,
+    'rirUltimaSerieAnterior': a['rirUltimaSerie'] ?? 'desconhecido',
+    'rirUltimaSerieAtual': b['rirUltimaSerie'] ?? 'desconhecido',
+  };
+}
+
+_J _paraLinha(Map s) => {
+      'reps': _int(s['reps']) ?? 'desconhecido',
+      'cargaKg': _num(s['cargaKg']) ?? 'desconhecido',
+    };
+
 // ---------------------------------------------------------------------------
 // Validação da resposta da IA (contrato versão 1)
 // ---------------------------------------------------------------------------
@@ -612,6 +1170,60 @@ class RespostaInvalida implements Exception {
 
   @override
   String toString() => 'Resposta da IA inválida: $mensagem';
+}
+
+
+class _Contexto {
+  _Contexto({required this.pedido, required this.semanal, required this.numeros});
+  final _J pedido;
+  final bool semanal;
+  final Set<String> numeros;
+}
+
+void _idsDeSessaoEm(dynamic v, Set<String> saida) {
+  if (v is List) {
+    for (final x in v) {
+      _idsDeSessaoEm(x, saida);
+    }
+  } else if (v is Map) {
+    v.forEach((k, x) {
+      if (k == 'sessaoId' && x is String) {
+        saida.add(x);
+      } else {
+        _idsDeSessaoEm(x, saida);
+      }
+    });
+  }
+}
+
+String _canonNumero(String t) {
+  final v = double.parse(t.replaceAll(',', '.'));
+  return v == v.roundToDouble() ? v.toInt().toString() : v.toString();
+}
+
+/// Todos os números que aparecem no pedido (para conferir a evidência).
+Set<String> _numerosDoPedido(_J pedido) {
+  final r = RegExp(r'\d+(?:\.\d+)?');
+  return {
+    for (final m in r.allMatches(jsonEncode(pedido))) _canonNumero(m.group(0)!),
+  };
+}
+
+/// No relatório semanal, todo número "relevante" citado numa evidência
+/// precisa existir nos dados enviados: a IA não pode inventar cifras.
+/// Relevante = decimal ou maior que 12 (contagens pequenas passam).
+void _conferirNumeros(String texto, _Contexto ctx) {
+  if (!ctx.semanal) return;
+  for (final m in RegExp(r'\d+(?:[.,]\d+)?').allMatches(texto)) {
+    final bruto = m.group(0)!;
+    final decimal = bruto.contains(',') || bruto.contains('.');
+    final v = double.parse(bruto.replaceAll(',', '.'));
+    if (!decimal && v <= 12) continue;
+    if (!ctx.numeros.contains(_canonNumero(bruto))) {
+      throw RespostaInvalida(
+          'a evidência cita o número $bruto, que não está nos dados enviados.');
+    }
+  }
 }
 
 class ValidacaoIA {
@@ -664,6 +1276,9 @@ class ValidacaoIA {
       for (final s in (pedido['sessoes'] as List? ?? const []))
         (s as Map)['id'] as String,
     };
+    // Sessões que o agente consultou pelas ferramentas também são evidência
+    // real (vieram do banco do usuário e ficam no pedido arquivado).
+    _idsDeSessaoEm(pedido['consultas'], sessoesValidas);
     final exerciciosPedido = <String, Map>{
       for (final e in (pedido['exercicios'] as List? ?? const []))
         (e as Map)['exercicioId'] as String: e,
@@ -686,18 +1301,36 @@ class ValidacaoIA {
       saida['recomendacao'] = recomendacao;
     }
 
+    final semanal = tipo == tipoSemanal;
     final sug = r['sugestoes'] ?? const [];
-    if (sug is! List || sug.length > 12) {
-      throw RespostaInvalida('lista de sugestões inválida.');
+    if (sug is! List || sug.length > (semanal ? maxSugestoesSemanal : 12)) {
+      throw RespostaInvalida(semanal
+          ? 'o relatório semanal aceita no máximo $maxSugestoesSemanal ações.'
+          : 'lista de sugestões inválida.');
     }
+    final ctx = _Contexto(
+      pedido: pedido,
+      semanal: semanal,
+      numeros: semanal ? _numerosDoPedido(pedido) : const <String>{},
+    );
     final ids = <String>{};
     final limpas = <_J>[];
     for (final item in sug) {
       if (item is! Map) throw RespostaInvalida('sugestão inválida.');
       limpas.add(_sugestao(Map<String, dynamic>.from(item), ids,
-          sessoesValidas, exerciciosPedido));
+          sessoesValidas, exerciciosPedido, ctx));
     }
     saida['sugestoes'] = limpas;
+
+    if (semanal) {
+      final rev = pedido['revisaoDivisao'];
+      final devida = rev is Map && rev['devida'] == true;
+      final temRevisao = limpas.any((x) => x['acao'] == 'revisar_divisao');
+      if (devida && !temRevisao) {
+        throw RespostaInvalida(
+            'a revisão da divisão do treino está devida e faltou a ação revisar_divisao.');
+      }
+    }
 
     final perguntas = r['perguntas'] ?? const [];
     if (perguntas is! List || perguntas.length > 5) {
@@ -739,7 +1372,7 @@ class ValidacaoIA {
   }
 
   static _J _sugestao(_J s, Set<String> ids, Set<String> sessoes,
-      Map<String, Map> exercicios) {
+      Map<String, Map> exercicios, _Contexto ctx) {
     final id = _texto(s['id'], 'id da sugestão', 40);
     if (!ids.add(id)) throw RespostaInvalida('id de sugestão repetido.');
 
@@ -754,6 +1387,14 @@ class ValidacaoIA {
       throw RespostaInvalida('confiança inválida.');
     }
 
+    if (acao == 'revisar_divisao') {
+      final rev = ctx.pedido['revisaoDivisao'];
+      if (!ctx.semanal || rev is! Map || rev['devida'] != true) {
+        throw RespostaInvalida(
+            'revisar_divisao só vale no relatório semanal quando a revisão está devida.');
+      }
+    }
+
     final exId = s['exercicioId'];
     Map? exPedido;
     if (exId != null) {
@@ -761,7 +1402,9 @@ class ValidacaoIA {
         throw RespostaInvalida('exercício inexistente na ficha enviada.');
       }
       exPedido = exercicios[exId];
-    } else if (acao != 'observar' && acao != 'manter') {
+    } else if (acao != 'observar' &&
+        acao != 'manter' &&
+        acao != 'revisar_divisao') {
       throw RespostaInvalida('a ação $acao precisa de um exercício.');
     }
 
@@ -772,6 +1415,24 @@ class ValidacaoIA {
     final ev = <_J>[];
     for (final e in evidencia) {
       if (e is! Map) throw RespostaInvalida('evidência inválida.');
+      if (e['dado'] != null) {
+        final dado = e['dado'];
+        if (dado is! String || !dadosEvidencia.contains(dado)) {
+          throw RespostaInvalida('evidência cita um dado desconhecido.');
+        }
+        final fonte = ctx.pedido[dado];
+        final vazio = fonte == null ||
+            fonte == 'desconhecido' ||
+            (fonte is Map && fonte['status'] == 'indisponivel') ||
+            (fonte is List && fonte.isEmpty);
+        if (vazio) {
+          throw RespostaInvalida('evidência cita um dado que não foi enviado ($dado).');
+        }
+        final t = _texto(e['texto'], 'texto da evidência', 300);
+        _conferirNumeros(t, ctx);
+        ev.add({'dado': dado, 'texto': t});
+        continue;
+      }
       final sid = e['sessaoId'];
       final eid = e['exercicioId'];
       if (sid is! String || !sessoes.contains(sid)) {
@@ -780,11 +1441,9 @@ class ValidacaoIA {
       if (eid is! String || !exercicios.containsKey(eid)) {
         throw RespostaInvalida('evidência cita um exercício desconhecido.');
       }
-      ev.add({
-        'sessaoId': sid,
-        'exercicioId': eid,
-        'texto': _texto(e['texto'], 'texto da evidência', 300),
-      });
+      final t = _texto(e['texto'], 'texto da evidência', 300);
+      _conferirNumeros(t, ctx);
+      ev.add({'sessaoId': sid, 'exercicioId': eid, 'texto': t});
     }
     if (acao != 'observar' && ev.isEmpty) {
       throw RespostaInvalida('toda sugestão precisa de evidência do histórico.');
@@ -799,6 +1458,10 @@ class ValidacaoIA {
       'evidencia': ev,
       'confianca': confianca,
     };
+    // A ficha do exercício vem do PEDIDO (calculada pelo app), nunca da IA.
+    if (exPedido != null && exPedido['fichaId'] is String) {
+      saida['fichaId'] = exPedido['fichaId'];
+    }
 
     if (acoesAplicaveis.contains(acao)) {
       final a = s['alteracao'];
@@ -1010,7 +1673,114 @@ class ProvedorSimulado {
   static _J responder(_J pedido) {
     final tipo = pedido['tipo'] as String;
     if (tipo == 'montar') return _montar(pedido);
+    if (tipo == tipoSemanal) return _semanal(pedido);
     return _avaliar(pedido);
+  }
+
+  /// Relatório semanal de demonstração: só regras simples sobre os números
+  /// que o app já calculou. Até 3 ações; "manter" quando não há o que mudar.
+  static _J _semanal(_J pedido) {
+    final id = pedido['avaliacaoId'] as String;
+    final exs = (pedido['exercicios'] as List).cast<Map>();
+    final periodo = pedido['periodo'] as Map;
+    final rev = pedido['revisaoDivisao'] as Map?;
+    final devida = rev != null && rev['devida'] == true;
+    final sugestoes = <_J>[];
+    var n = 0;
+
+    final limite = devida ? maxSugestoesSemanal - 1 : maxSugestoesSemanal;
+
+    for (final e in exs) {
+      if (sugestoes.length >= limite) break;
+      final comp = e['comparacaoSeries'];
+      if (comp is! Map || comp['status'] != 'caindo') continue;
+      final sessoes = (e['sessoes'] as List)
+          .cast<Map>()
+          .where((x) => x['series'] is List)
+          .toList();
+      if (sessoes.isEmpty) continue;
+      sugestoes.add({
+        'id': 's${++n}',
+        'acao': 'observar',
+        'exercicioId': e['exercicioId'],
+        'titulo': 'Observar ${e['nome']}',
+        'motivo': 'As repetições caíram em relação à sessão anterior com a '
+            'mesma carga. Uma queda isolada não basta para mudar nada.',
+        'evidencia': [
+          {
+            'sessaoId': sessoes.last['sessaoId'],
+            'exercicioId': e['exercicioId'],
+            'texto': 'Sessão de ${sessoes.last['data']}: '
+                '${_repsTexto(sessoes.last)}.',
+          },
+        ],
+        'confianca': 'baixa',
+      });
+    }
+
+    if (sugestoes.isEmpty) {
+      for (final e in exs.reversed) {
+        final sessoes = (e['sessoes'] as List)
+            .cast<Map>()
+            .where((x) => x['series'] is List)
+            .toList();
+        if (sessoes.isEmpty) continue;
+        sugestoes.add({
+          'id': 's${++n}',
+          'acao': 'manter',
+          'exercicioId': e['exercicioId'],
+          'titulo': 'Manter o treino como está',
+          'motivo': 'Não há evidência suficiente para mudar nada nesta semana.',
+          'evidencia': [
+            {
+              'sessaoId': sessoes.last['sessaoId'],
+              'exercicioId': e['exercicioId'],
+              'texto': 'Sessão de ${sessoes.last['data']}: '
+                  '${_repsTexto(sessoes.last)}.',
+            },
+          ],
+          'confianca': 'media',
+        });
+        break;
+      }
+    }
+
+    if (devida) {
+      final atual = (rev['divisaoAtual'] as List?) ?? const [];
+      final nomes = atual.map((x) => (x as Map)['ficha']).join(', ');
+      sugestoes.add({
+        'id': 's${++n}',
+        'acao': 'revisar_divisao',
+        'exercicioId': null,
+        'titulo': 'Revisar a divisão do treino',
+        'motivo': 'Já passou o prazo de revisão da divisão ($nomes). '
+            'Veja se cada músculo está sendo treinado na frequência que você '
+            'quer e decida se mantém.',
+        'evidencia': [
+          {
+            'dado': 'revisaoDivisao',
+            'texto': 'Fichas em uso: $nomes.',
+          },
+        ],
+        'confianca': 'media',
+      });
+    }
+
+    final sessoesSemana = periodo['sessoesNaSemanaAtual'];
+    return {
+      'versao': 1,
+      'avaliacaoId': id,
+      'tipo': tipoSemanal,
+      'demonstracao': true,
+      'resumo': sessoesSemana == 0
+          ? 'Demonstração: nenhum treino registrado na semana atual.'
+          : 'Demonstração: $sessoesSemana treino(s) na semana atual, '
+              '${(pedido['fichas'] as List).length} ficha(s) analisadas juntas.',
+      'recomendacao':
+          sugestoes.every((x) => x['acao'] == 'manter') ? 'manter' : 'observar',
+      'sugestoes': sugestoes,
+      'perguntas': <String>[],
+    };
   }
 
   static _J _avaliar(_J pedido) {

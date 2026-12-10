@@ -138,13 +138,15 @@ class Banco {
 
     return openDatabase(
       join(pasta, 'ficha_treino.db'),
-      version: 4,
+      version: 5,
       // Migração incremental: só cria o que falta (CREATE TABLE IF NOT EXISTS).
       // Fichas, resultados, medidas, perfil e fotos não são tocados.
       onUpgrade: (db, antiga, nova) async {
         await _criarMedidas(db);
         await _criarPerfil(db);
         await _criarIA(db);
+        await _criarVersoesFicha(db);
+        await _criarSyncIA(db);
       },
       onCreate: (db, version) async {
         await _criarMedidas(db);
@@ -188,8 +190,285 @@ class Banco {
             'atualizado': DateTime.now().millisecondsSinceEpoch,
           });
         }
+
+        await _criarVersoesFicha(db);
+        await _criarSyncIA(db);
       },
     );
+  }
+
+  /// Relógio do banco (milissegundos). Os testes trocam por um fixo.
+  static int Function() relogio = () => DateTime.now().millisecondsSinceEpoch;
+
+  /// Histórico de versões de cada ficha. Serve para saber o que estava
+  /// PLANEJADO no dia de cada treino, mesmo que a ficha tenha mudado depois.
+  /// Nunca vai para o relógio. Fichas que já existem ganham a versão atual com
+  /// a data da última edição (sabemos que desde então ela é essa); treinos
+  /// anteriores a isso ficam com o planejado "desconhecido".
+  Future<void> _criarVersoesFicha(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS fichas_versoes (
+        ficha_id TEXT NOT NULL,
+        desde INTEGER NOT NULL,
+        conteudo TEXT NOT NULL,
+        PRIMARY KEY (ficha_id, desde)
+      )
+    ''');
+    await db.execute('''
+      INSERT OR IGNORE INTO fichas_versoes (ficha_id, desde, conteudo)
+      SELECT id, atualizado, conteudo FROM fichas
+      WHERE id NOT IN (SELECT ficha_id FROM fichas_versoes)
+    ''');
+  }
+
+  /// O que já foi enviado ao servidor (por item, com um hash do conteúdo).
+  /// Serve só para enviar o que mudou. Nunca vai para o relógio.
+  Future<void> _criarSyncIA(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_ia (
+        chave TEXT PRIMARY KEY,
+        hash TEXT NOT NULL
+      )
+    ''');
+  }
+
+  /// Hash simples (FNV-1a de 32 bits com duas sementes) só para detectar
+  /// mudança de conteúdo; não é criptografia.
+  static String hashDe(String texto) {
+    var a = 0x811c9dc5, b = 0x01000193 ^ 0x5bd1e995;
+    for (final u in utf8.encode(texto)) {
+      a = ((a ^ u) * 0x01000193) & 0xffffffff;
+      b = ((b ^ u) * 0x85ebca6b) & 0xffffffff;
+    }
+    return '${a.toRadixString(16).padLeft(8, '0')}${b.toRadixString(16).padLeft(8, '0')}';
+  }
+
+  /// Prepara o envio incremental do histórico para o servidor.
+  ///
+  /// - sessões e versões de ficha: só o que mudou desde o último envio
+  ///   (o servidor faz upsert pelo ID, então reenviar nunca duplica);
+  /// - "resto" (fichas ativas, planos, medidas autorizadas, perfil sem dado
+  ///   pessoal): um documento pequeno, reenviado inteiro quando muda.
+  ///
+  /// Devolve {sessoes, versoes, resto, marcas}. `marcas` (chave -> hash) só
+  /// deve ser gravada com [marcarEnviado] depois que o servidor confirmar.
+  /// Não envia nada: nome, nascimento, observações de saúde, fotos e
+  /// gravações do sensor nunca entram aqui.
+  Future<Json> prepararEnvioHistorico() async {
+    final db = await database;
+    final antes = {
+      for (final l in await db.query('sync_ia')) l['chave'] as String: l['hash'] as String,
+    };
+    final marcas = <String, String>{};
+
+    final esforcos = <String, List<Json>>{};
+    for (final e in await listarEsforcos()) {
+      esforcos.putIfAbsent('${e['resultadoId']}', () => []).add({
+        'exercicioId': e['exercicioId'],
+        'serie': e['serie'],
+        'resposta': e['resposta'],
+        'desconforto': e['desconforto'],
+      });
+    }
+    for (final l in esforcos.values) {
+      l.sort((a, b) {
+        final c = '${a['exercicioId']}'.compareTo('${b['exercicioId']}');
+        return c != 0 ? c : (a['serie'] as int).compareTo(b['serie'] as int);
+      });
+    }
+
+    final sessoes = <Json>[];
+    for (final r in await listarResultados()) {
+      final item = <String, Object?>{
+        'id': r['id'],
+        'fichaId': r['fichaId'],
+        'inicio': r['inicio'],
+        'fim': r['fim'],
+        'duracaoMs': r['duracaoMs'],
+        'cargas': r['cargas'],
+        'seriesRealizadas': r['seriesRealizadas'],
+        'esforco': esforcos['${r['id']}'] ?? <Json>[],
+      };
+      final chave = 'sessao:${r['id']}';
+      final h = hashDe(_canonico(item));
+      if (antes[chave] != h) {
+        sessoes.add(Json.from(item));
+        marcas[chave] = h;
+      }
+    }
+
+    final versoes = <Json>[];
+    (await listarVersoesFichas()).forEach((fichaId, lista) {
+      for (final v in lista) {
+        final chave = 'versao:$fichaId:${v['desde']}';
+        final h = hashDe(_canonico(v['ficha']));
+        if (antes[chave] != h) {
+          versoes.add({'fichaId': fichaId, 'desde': v['desde'], 'ficha': v['ficha']});
+          marcas[chave] = h;
+        }
+      }
+    });
+
+    // Ciclo das sugestões: o que foi sugerido, o motivo, as sessões citadas
+    // como evidência e o que você decidiu (aceitou / ignorou / ficou obsoleta).
+    final avals = {for (final a in await listarAvaliacoes()) '${a['id']}': a};
+    final sugestoes = <Json>[];
+    for (final sg in await listarSugestoes()) {
+      final av = avals['${sg['avaliacaoId']}'];
+      final item = <String, Object?>{
+        'id': sg['chave'],
+        'avaliacaoId': sg['avaliacaoId'],
+        'avaliacaoTipo': av?['tipo'],
+        'criadoEm': av?['criado'],
+        'estado': sg['estado'],
+        'decididoEm': sg['decidido'],
+        'acao': sg['acao'],
+        'exercicioId': sg['exercicioId'],
+        'fichaId': sg['fichaId'] ?? av?['fichaId'],
+        'titulo': sg['titulo'],
+        'motivo': sg['motivo'],
+        'confianca': sg['confianca'],
+        'evidencia': sg['evidencia'],
+        'alteracao': sg['alteracao'],
+      };
+      final chave = 'sugestao:${sg['chave']}';
+      final h = hashDe(_canonico(item));
+      if (antes[chave] != h) {
+        sugestoes.add(Json.from(item));
+        marcas[chave] = h;
+      }
+    }
+
+    final compartilhar = (await ajuste('ia_compartilhar_medidas')) != '0';
+    final perfil = await obterPerfil();
+    final planos = <Json>[];
+    for (final f in await listarFichas()) {
+      final doFicha = await listarPlanos('${f['id']}');
+      doFicha.forEach((exId, p) {
+        planos.add({
+          'fichaId': f['id'],
+          'exercicioId': exId,
+          'plano': ResumoIA.planoPublicoParaEnvio(p),
+        });
+      });
+    }
+    final resto = <String, Object?>{
+      'fichasAtivas': [for (final f in await listarFichas()) f['id']],
+      'planos': planos,
+      'musculosConfirmados': await musculosConfirmados(),
+      'medidasAutorizadas': compartilhar,
+      'medidas': compartilhar
+          ? [
+              for (final m in await listarMedidas())
+                {
+                  'id': m['id'],
+                  'data': m['data'],
+                  'pesoKg': m['pesoKg'],
+                  'gorduraPct': m['gorduraPct'],
+                  'cinturaCm': m['cinturaCm'],
+                },
+            ]
+          : <Json>[],
+      'perfil': {
+        ...ResumoIA.perfilSeguroParaEnvio(
+          perfil,
+          perfil?['nascimento'] is int ? idadeEm(perfil!['nascimento'] as int) : null,
+        ),
+      },
+      'ultimaRevisaoDivisaoMs':
+          int.tryParse(await ajuste('ia_ultima_revisao_divisao') ?? ''),
+    };
+    final hResto = hashDe(_canonico(resto));
+    final restoMudou = antes['resto'] != hResto;
+    if (restoMudou) marcas['resto'] = hResto;
+
+    return {
+      'sessoes': sessoes,
+      'versoes': versoes,
+      'sugestoes': sugestoes,
+      'resto': restoMudou ? resto : null,
+      'marcas': marcas,
+    };
+  }
+
+  /// Início (ms) do treino mais recente guardado no celular, ou null.
+  Future<int?> ultimoTreinoMs() async {
+    final db = await database;
+    final r = await db.rawQuery('SELECT MAX(inicio) AS m FROM resultados');
+    final v = r.isEmpty ? null : r.first['m'];
+    return v is int ? v : null;
+  }
+
+  /// Esquece o que foi enviado: o próximo envio manda TUDO de novo
+  /// (servidor novo, servidor restaurado ou primeira conexão).
+  Future<void> esquecerEnvios() async {
+    final db = await database;
+    await db.delete('sync_ia');
+  }
+
+  /// Grava que estes itens já foram enviados (chamar só depois do OK do servidor).
+  Future<void> marcarEnviado(Map<String, String> marcas) async {
+    if (marcas.isEmpty) return;
+    final db = await database;
+    await db.transaction((tx) async {
+      for (final e in marcas.entries) {
+        await tx.insert('sync_ia', {'chave': e.key, 'hash': e.value},
+            conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+    });
+  }
+
+  /// Texto canônico (chaves ordenadas) para comparar fichas sem depender da
+  /// ordem dos campos.
+  static String _canonico(dynamic v) {
+    dynamic ord(dynamic x) {
+      if (x is Map) {
+        final chaves = x.keys.map((k) => '$k').toList()..sort();
+        return {for (final k in chaves) k: ord(x[k])};
+      }
+      if (x is List) return [for (final e in x) ord(e)];
+      return x;
+    }
+
+    return jsonEncode(ord(v));
+  }
+
+  Future<void> _registrarVersaoFicha(
+      DatabaseExecutor tx, Json ficha, int agora) async {
+    final id = ficha['id'] as String;
+    final ultima = await tx.query(
+      'fichas_versoes',
+      where: 'ficha_id = ?',
+      whereArgs: [id],
+      orderBy: 'desde DESC',
+      limit: 1,
+    );
+    if (ultima.isNotEmpty) {
+      final igual = _canonico(jsonDecode(ultima.first['conteudo'] as String)) ==
+          _canonico(ficha);
+      if (igual) return; // salvar sem mudar nada não cria versão
+    }
+    final minimo = ultima.isEmpty ? 0 : (ultima.first['desde'] as int) + 1;
+    await tx.insert('fichas_versoes', {
+      'ficha_id': id,
+      'desde': agora > minimo ? agora : minimo,
+      'conteudo': jsonEncode(ficha),
+    });
+  }
+
+  /// Versões de cada ficha, da mais antiga para a mais nova:
+  /// { fichaId: [ {desde, ficha: {...}} ] }.
+  Future<Map<String, List<Json>>> listarVersoesFichas() async {
+    final db = await database;
+    final linhas = await db.query('fichas_versoes', orderBy: 'ficha_id, desde');
+    final r = <String, List<Json>>{};
+    for (final l in linhas) {
+      r.putIfAbsent(l['ficha_id'] as String, () => []).add({
+        'desde': l['desde'],
+        'ficha': Json.from(jsonDecode(l['conteudo'] as String) as Map),
+      });
+    }
+    return r;
   }
 
   Future<void> _criarMedidas(DatabaseExecutor db) async {
@@ -878,6 +1157,35 @@ class Banco {
     );
   }
 
+  /// Pedido do relatório semanal: todas as fichas juntas. Não envia nada.
+  Future<Json> montarPedidoSemanal({
+    required String avaliacaoId,
+    DateTime? agora,
+  }) async {
+    final fichas = await listarFichas();
+    final perfil = await obterPerfil();
+    final planos = <String, Map<String, Json>>{
+      for (final f in fichas) '${f['id']}': await listarPlanos('${f['id']}'),
+    };
+    return ResumoIA.montarSemanal(
+      avaliacaoId: avaliacaoId,
+      agora: agora ?? DateTime.now(),
+      fichas: fichas,
+      resultados: await listarResultados(),
+      esforco: await listarEsforcos(),
+      planosPorFicha: planos,
+      versoes: await listarVersoesFichas(),
+      musculosConfirmados: await musculosConfirmados(),
+      perfil: perfil,
+      idade: perfil?['nascimento'] is int
+          ? idadeEm(perfil!['nascimento'] as int)
+          : null,
+      medidas: await listarMedidas(),
+      ultimaRevisaoDivisaoMs:
+          int.tryParse(await ajuste('ia_ultima_revisao_divisao') ?? ''),
+    );
+  }
+
   Json _linhaAvaliacao(Map<String, Object?> l) => {
         'id': l['id'],
         'tipo': l['tipo'],
@@ -964,6 +1272,23 @@ class Banco {
           },
           conflictAlgorithm: ConflictAlgorithm.ignore,
         );
+      }
+
+      if (l.first['tipo'] == tipoSemanal) {
+        // Revisão da divisão a cada 6 semanas: conta como feita quando o
+        // relatório que a pedia foi entregue.
+        final ped = jsonDecode(l.first['pedido'] as String);
+        final rev = ped is Map ? ped['revisaoDivisao'] : null;
+        if (rev is Map && rev['devida'] == true) {
+          await tx.insert(
+            'ia_ajustes',
+            {
+              'chave': 'ia_ultima_revisao_divisao',
+              'valor': '${DateTime.now().millisecondsSinceEpoch}',
+            },
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
       }
 
       if (l.first['tipo'] == 'revisao') {
@@ -1057,7 +1382,8 @@ class Banco {
     final av = await db.query('avaliacoes_ia',
         where: 'id = ?', whereArgs: [sugestao['avaliacaoId']]);
     if (av.isEmpty) return 'Avaliação não encontrada.';
-    final fichaId = av.first['ficha_id'] as String?;
+    final fichaId =
+        (sugestao['fichaId'] as String?) ?? av.first['ficha_id'] as String?;
     if (fichaId == null) return 'Sem ficha associada.';
     final ficha = await _fichaPorId(db, fichaId);
     final plano = await obterPlano(fichaId, '${sugestao['exercicioId']}');
@@ -1096,7 +1422,10 @@ class Banco {
       final sug = Json.from(jsonDecode(l.first['conteudo'] as String) as Map);
       final av = await tx.query('avaliacoes_ia',
           where: 'id = ?', whereArgs: [l.first['avaliacao_id']]);
-      final fichaId = av.isEmpty ? null : av.first['ficha_id'] as String?;
+      // No relatório semanal a ficha vem na própria sugestão (calculada pelo
+      // app a partir do exercício); nas demais, da avaliação.
+      final fichaId = (sug['fichaId'] as String?) ??
+          (av.isEmpty ? null : av.first['ficha_id'] as String?);
       if (fichaId == null) throw Exception('Sugestão sem ficha associada.');
 
       final ficha = await _fichaPorId(tx, fichaId);
@@ -1149,9 +1478,11 @@ class Banco {
         where: 'id = ? AND estado = ?',
         whereArgs: [chave, 'pendente'],
       );
+      await definirAjuste('ia_auto_pendente', '1');
       throw Exception('$conflito Nada foi alterado.');
     }
 
+    await definirAjuste('ia_auto_pendente', '1'); // decisão a enviar ao servidor
     return {'jaAplicada': jaAplicada, 'destino': destino};
   }
 
@@ -1163,6 +1494,7 @@ class Banco {
       where: 'id = ? AND estado = ?',
       whereArgs: [chave, 'pendente'],
     );
+    await definirAjuste('ia_auto_pendente', '1'); // decisão a enviar ao servidor
   }
 
   // ---------- Ficha nova a partir de um rascunho (após confirmação) ----------
@@ -1275,10 +1607,11 @@ class Banco {
       }
     }
 
+    final agora = relogio();
     final valores = <String, Object?>{
       'nome': ficha['nome'],
       'conteudo': jsonEncode(ficha),
-      'atualizado': DateTime.now().millisecondsSinceEpoch,
+      'atualizado': agora,
     };
 
     if (existente.isEmpty) {
@@ -1294,6 +1627,8 @@ class Banco {
         whereArgs: [ficha['id']],
       );
     }
+
+    await _registrarVersaoFicha(tx, ficha, agora);
 
     await tx.rawUpdate('''
       UPDATE configuracao

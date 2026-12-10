@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import 'banco.dart';
 import 'esforco.dart';
+import 'home_ia.dart';
+import 'ia_auto.dart';
 import 'medidas.dart';
 import 'perfil.dart';
 import 'ponte.dart';
@@ -133,6 +135,7 @@ class _TelaInicialState extends State<TelaInicial>
   int _recebidos = 0;
   int _consulta = 0;
   int _aba = 0;
+  int _iaTick = 0; // muda para o cartão da Home recarregar
   int _periodo = 0;
 
   bool _carregando = true;
@@ -152,6 +155,28 @@ class _TelaInicialState extends State<TelaInicial>
 
     _carregar();
     _iniciarPonte();
+    _cicloIA();
+  }
+
+  /// Personal IA automático: busca análises prontas e envia o resumo do
+  /// treino. Nunca atrapalha o app: qualquer falha é silenciosa.
+  Future<void> _cicloIA() async {
+    final novas = await ServicoAutomatico.ciclo();
+    if (mounted) setState(() => _iaTick++);
+    if (!mounted || novas == 0) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(novas == 1
+            ? 'Chegou uma análise do seu treino.'
+            : 'Chegaram $novas análises do seu treino.'),
+        action: SnackBarAction(
+          label: 'Ver',
+          onPressed: () {
+            if (mounted) setState(() => _aba = 4);
+          },
+        ),
+      ),
+    );
   }
 
   Future<void> _iniciarPonte() async {
@@ -168,6 +193,12 @@ class _TelaInicialState extends State<TelaInicial>
     if (_recebidos != Ponte.instancia.resultadosRecebidos) {
       _recebidos = Ponte.instancia.resultadosRecebidos;
       _carregar();
+      // Treino novo chegou do relógio: marca pendente (fica salvo se faltar
+      // internet) e tenta enviar o resumo atualizado.
+      ServicoAutomatico.marcarPendente().then((_) async {
+        await ServicoAutomatico.sincronizar(forcar: true);
+        if (mounted) setState(() => _iaTick++);
+      });
     } else {
       setState(() {});
     }
@@ -178,6 +209,7 @@ class _TelaInicialState extends State<TelaInicial>
     if (state == AppLifecycleState.resumed) {
       _iniciarPonte();
       _carregar();
+      _cicloIA();
     }
   }
 
@@ -433,6 +465,7 @@ class _TelaInicialState extends State<TelaInicial>
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
         children: [
+          CartaoAvaliacaoSemanal(key: ValueKey(_iaTick)),
           CartaoVisual(
             destaque: true,
             padding: const EdgeInsets.all(20),

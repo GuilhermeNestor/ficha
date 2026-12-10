@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import 'banco.dart';
 import 'ia_api.dart';
+import 'ia_auto.dart';
+import 'ia_chat.dart';
 import 'ia_montar.dart';
 import 'ia_nucleo.dart';
 import 'ia_plano.dart';
@@ -29,6 +31,7 @@ const _nomeTipo = {
   'semana': 'Avaliação da semana',
   'revisao': 'Revisão da ficha',
   'montar': 'Ficha nova (rascunho)',
+  'semanal': 'Avaliação semanal',
 };
 
 const _iconeAcao = {
@@ -37,6 +40,7 @@ const _iconeAcao = {
   'sugerir_carga': Icons.fitness_center,
   'ajustar_plano': Icons.tune,
   'trocar_exercicio': Icons.swap_horiz,
+  'revisar_divisao': Icons.calendar_view_week,
   'observar': Icons.visibility_outlined,
 };
 
@@ -46,6 +50,7 @@ const _nomeAcao = {
   'sugerir_carga': 'Sugestão de carga',
   'ajustar_plano': 'Ajustar planejamento',
   'trocar_exercicio': 'Trocar exercício',
+  'revisar_divisao': 'Revisar a divisão',
   'observar': 'Observar',
 };
 
@@ -433,6 +438,14 @@ class _TelaPersonalIAState extends State<TelaPersonalIA> {
             acao: Text('${_pendentes.length}',
                 style: const TextStyle(color: Colors.white54)),
           ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: OutlinedButton.icon(
+              onPressed: () => _abrir(const TelaChatPersonal()),
+              icon: const Icon(Icons.chat_bubble_outline),
+              label: const Text('Conversar com o Personal'),
+            ),
+          ),
           if (_pendentes.isEmpty)
             const CartaoVisual(
               child: Text(
@@ -592,6 +605,7 @@ class _CartaoSugestaoState extends State<CartaoSugestao> {
     } finally {
       if (mounted) setState(() => _ocupado = false);
       await widget.aoMudar();
+      ServicoAutomatico.sincronizar(forcar: true); // decisão vai ao servidor (se houver rede)
     }
   }
 
@@ -605,6 +619,7 @@ class _CartaoSugestaoState extends State<CartaoSugestao> {
     } finally {
       if (mounted) setState(() => _ocupado = false);
       await widget.aoMudar();
+      ServicoAutomatico.sincronizar(forcar: true);
     }
   }
 

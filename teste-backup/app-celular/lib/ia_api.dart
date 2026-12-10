@@ -48,8 +48,22 @@ String? validarUrlIA(String url) {
   if (u == null || !u.hasScheme || u.host.isEmpty) return 'URL inválida.';
   if (u.scheme == 'https') return null;
   const locais = ['localhost', '127.0.0.1', '10.0.2.2'];
-  if (u.scheme == 'http' && locais.contains(u.host)) return null;
-  return 'Use uma URL https:// (http só para localhost).';
+  if (u.scheme == 'http' && (locais.contains(u.host) || _redeLocal(u.host))) {
+    return null;
+  }
+  return 'Use uma URL https:// (http só para localhost ou IP da rede local).';
+}
+
+/// IP privado (10.x, 192.168.x, 172.16-31.x): rede de casa. Sem criptografia:
+/// só use no seu Wi-Fi de confiança.
+bool _redeLocal(String host) {
+  final p = host.split('.');
+  if (p.length != 4) return false;
+  final n = p.map(int.tryParse).toList();
+  if (n.any((x) => x == null || x < 0 || x > 255)) return false;
+  return n[0] == 10 ||
+      (n[0] == 192 && n[1] == 168) ||
+      (n[0] == 172 && n[1]! >= 16 && n[1]! <= 31);
 }
 
 class ProvedorHttp implements ProvedorIA {
