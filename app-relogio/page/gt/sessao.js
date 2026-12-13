@@ -14,6 +14,15 @@ export function salvarSessao(dados) {
     throw new Error("Finalize o resultado pendente primeiro");
   }
 
+  if (
+    atual &&
+    dados.id &&
+    atual.id &&
+    atual.id !== dados.id
+  ) {
+    throw new Error("Há um treino em andamento. Continue ou descarte.");
+  }
+
   const id =
     dados.id ||
     (atual && atual.inicio === dados.inicio && atual.id) ||
@@ -47,12 +56,14 @@ export function carregarSessao() {
     throw new Error("Sessão inválida; dados preservados");
   }
 
+  // Nunca apaga sozinho: um treino parado há muito tempo continua salvo e
+  // o usuário decide (CONTINUAR ou DESCARTAR). Perder séries em silêncio
+  // é pior do que mostrar um treino antigo.
   if (
     s.fase !== "finalizacao" &&
     Date.now() - s.atualizado > VALIDADE_MS
   ) {
-    limparSessao();
-    return null;
+    return { ...s, antiga: true };
   }
 
   return s;

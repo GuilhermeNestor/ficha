@@ -84,7 +84,9 @@ Page({
     const emAndamento = () => !!sessao && sessao.t === sel;
 
     const textoInfo = () =>
-      emAndamento()
+      sessao && !emAndamento()
+        ? "TREINO EM ANDAMENTO EM OUTRA FICHA"
+        : emAndamento()
         ? `EM ANDAMENTO · ${fichas[sessao.t].exercicios[sessao.ex].nome}`
         : treinos[sel].info;
 
@@ -153,7 +155,7 @@ Page({
 
       if (botao) {
         botao.setProperty(hmUI.prop.MORE, {
-          text: emAndamento() ? "CONTINUAR" : "INICIAR",
+          text: emAndamento() ? "CONTINUAR" : sessao ? "EM ANDAMENTO" : "INICIAR",
         });
       }
 
@@ -284,11 +286,15 @@ Page({
       x: btnX, y: btnY, w: btnW, h: btnH,
       radius: btnH / 2,
       normal_color: LIMA, press_color: LIMA_PRESS,
-      text: emAndamento() ? "CONTINUAR" : "INICIAR",
+      text: emAndamento() ? "CONTINUAR" : sessao ? "EM ANDAMENTO" : "INICIAR",
       text_size: px(30), color: 0x000000,
 
       click_func: () => {
         if (!emAndamento()) {
+          if (sessao) {
+            aviso("Há um treino em andamento. Continue ou descarte.");
+            return;
+          }
           try {
             if (!podeIniciarTreino()) {
               replace({

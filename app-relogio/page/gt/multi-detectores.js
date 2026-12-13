@@ -75,4 +75,4 @@ export function resumoTexto(porDetector) {
     .filter(n => porDetector[n])
     .map(n => `${ABREVIACOES[n]} ${porDetector[n].serie}`)
     .join(' · ');
-}f
+}

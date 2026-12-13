@@ -17,6 +17,14 @@ export function ultimaCarga(ficha, ex) {
     return ex.carga;
   }
 
+  // Valor novo: "carga|cargaDaFichaNaEpoca". Se a ficha mudou a carga depois,
+  // a carga da ficha vale (o usuário acabou de editá-la no celular).
+  if (typeof v === "string" && v.includes("|")) {
+    const [guardada, base] = v.split("|");
+    if (Number(base) !== Number(ex.carga)) return ex.carga;
+    v = guardada;
+  }
+
   const n = Number(v);
 
   if (!Number.isFinite(n) || n < 0 || n > 500) {
@@ -27,5 +35,5 @@ export function ultimaCarga(ficha, ex) {
 }
 
 export function salvarCarga(ficha, ex, carga) {
-  gravarCarga(chave(ficha, ex), carga);
+  gravarCarga(chave(ficha, ex), `${carga}|${ex.carga}`);
 }

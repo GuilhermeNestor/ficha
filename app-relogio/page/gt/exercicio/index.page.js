@@ -8,7 +8,7 @@ import * as display from '@zos/display';
 import { DEVICE_WIDTH, DEVICE_HEIGHT } from '../layout.js';
 import { carregarFichas } from '../ficha.js';
 import { ultimaCarga, salvarCarga } from '../cargas.js';
-import { carregarSessao, salvarSessao, prepararFinalizacao } from '../sessao.js';
+import { carregarSessao, salvarSessao, prepararFinalizacao, limparSessao } from '../sessao.js';
 import { criarResultado } from '../resultados.js';
 import { criarMultiplos } from '../multi-detectores.js';
 import { vibrar } from '../vibracao.js';
@@ -110,6 +110,11 @@ Page({
     peso(90,'ANTERIOR',anterior,false);
     const cargaTxt=peso(250,'ATUAL',carga,true);
     botao(120,376,240,54,'PULAR',()=>encaminhar(false,'coroa'));
+    // Corrige uma contagem a mais (movimento falso, toque duplo).
+    botao(24,140,84,70,'-1',()=>{
+      if(bloqueado||editando||destruido||reps<1||(coleta&&coleta.bloqueia())) return;
+      reps-=1; atualizar(); salvar();
+    });
 
     const overlay=[];
     const ov=w=>{overlay.push(w);return w;};
@@ -196,6 +201,8 @@ Page({
     const encaminhar=(concluiu,motivo)=>{
       if(bloqueado || editando || destruido) return;
       if(coleta && coleta.finalizar(()=>encaminhar(concluiu,motivo))) return;
+      // Série sem nenhuma repetição não é série concluída: conta como pulada.
+      if(concluiu && reps<1) concluiu=false;
       bloqueado=true;
       const historico=[...(p.seriesRealizadas||[])];
       if(concluiu) historico.push({exercicioId:ex.id,exercicioNome:ex.nome,
@@ -218,6 +225,10 @@ Page({
       const executar=()=>{
         try {
           if(concluiu) salvarCarga(ficha,ex,carga);
+          if(destino==='resumo' && !(dados.seriesRealizadas||[]).length){
+            // Pulou tudo: não existe treino para salvar nem enviar.
+            limparSessao(); replace({url:'page/gt/home/index.page'}); return;
+          }
           if(destino==='resumo') dados=prepararFinalizacao(dados,criarResultado(dados,ficha));
           else dados=salvarSessao(dados);
           vibrar('serie');

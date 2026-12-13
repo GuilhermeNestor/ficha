@@ -100,7 +100,12 @@ export function criarResultado(p, ficha) {
         : {}
     ),
 
-    cargas: ficha.exercicios.map((ex) => ({
+    cargas: ficha.exercicios
+      .filter((ex) =>
+        !Array.isArray(p.seriesRealizadas) ||
+        p.seriesRealizadas.some((s) => s.exercicioId === ex.id)
+      )
+      .map((ex) => ({
       exercicioId: ex.id,
       exercicioNome: ex.nome,
       ultimaCarga: ultimaCarga(ficha, ex),
