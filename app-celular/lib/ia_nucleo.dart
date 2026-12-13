@@ -1174,10 +1174,106 @@ class RespostaInvalida implements Exception {
 
 
 class _Contexto {
-  _Contexto({required this.pedido, required this.semanal, required this.numeros});
+  _Contexto({
+    required this.pedido,
+    required this.semanal,
+    required this.numeros,
+    required this.fatos,
+  });
   final _J pedido;
   final bool semanal;
   final Set<String> numeros;
+  final Map<String, Map<String, _Fato>> fatos;
+}
+
+/// O que realmente aconteceu num exercício numa sessão (cargas, repetições, data).
+class _Fato {
+  String? data;
+  final Set<String> cargas = {};
+  final Set<String> reps = {};
+  double cargaMax = 0;
+}
+
+/// Fatos por (exercício, sessão), do pedido e das consultas do agente. Impede
+/// "12 repetições com 50 kg" num exercício que nem estava naquela sessão.
+Map<String, Map<String, _Fato>> _fatosDeSessoes(_J pedido) {
+  final fatos = <String, Map<String, _Fato>>{};
+  void reg(String exId, Map item) {
+    final f = (fatos[exId] ??= {}).putIfAbsent('${item['sessaoId']}', () => _Fato());
+    if (item['data'] is String) f.data = item['data'] as String;
+    void carga(dynamic v) {
+      if (v is num && v.isFinite) {
+        f.cargas.add(_canonNum(v));
+        if (v > f.cargaMax) f.cargaMax = v.toDouble();
+      }
+    }
+
+    void rep(dynamic v) {
+      if (v is num && v.isFinite) f.reps.add(_canonNum(v));
+    }
+
+    for (final x in (item['series'] as List)) {
+      if (x is Map) {
+        rep(x['reps']);
+        carga(x['cargaKg']);
+      }
+    }
+    carga(item['ultimaCargaKg']);
+    final pf = item['planejadoVsFeito'];
+    if (pf is Map) {
+      carga(pf['cargaMaxUsadaKg']);
+      carga(pf['cargaPlanejadaKg']);
+      if (pf['repsFeitas'] is List) {
+        for (final r in pf['repsFeitas'] as List) {
+          rep(r);
+        }
+      }
+    }
+  }
+
+  void visitar(dynamic v, String? exCtx) {
+    if (v is List) {
+      for (final x in v) {
+        visitar(x, exCtx);
+      }
+      return;
+    }
+    if (v is! Map) return;
+    final exId = v['exercicioId'] is String ? v['exercicioId'] as String : exCtx;
+    if (v['sessaoId'] is String && v['series'] is List && exId != null) reg(exId, v);
+    for (final x in v.values) {
+      visitar(x, exId);
+    }
+  }
+
+  visitar(pedido['exercicios'], null);
+  visitar(pedido['consultas'], null);
+  return fatos;
+}
+
+String _canonNum(num v) => v == v.roundToDouble() ? v.toInt().toString() : v.toString();
+
+/// Números "kg", "reps" e datas ISO do texto precisam bater com A MESMA
+/// sessão e exercício da evidência.
+void _conferirFato(String t, _Fato f, String exId, String sessaoId) {
+  for (final m in RegExp(r'(\d+(?:[.,]\d+)?)\s*kg\b', caseSensitive: false).allMatches(t)) {
+    if (!f.cargas.contains(_canonNumero(m.group(1)!))) {
+      throw RespostaInvalida(
+          'a evidência cita ${m.group(1)} kg, mas essa carga não foi usada em $exId na sessão $sessaoId.');
+    }
+  }
+  for (final m in RegExp(r'(\d+)\s*(?:reps?\b|repeti)', caseSensitive: false).allMatches(t)) {
+    if (!f.reps.contains(_canonNumero(m.group(1)!))) {
+      throw RespostaInvalida(
+          'a evidência cita ${m.group(1)} repetições, mas nenhuma série de $exId na sessão $sessaoId teve isso.');
+    }
+  }
+  for (final m in RegExp(r'\b(\d{4}-\d{2}-\d{2})\b').allMatches(t)) {
+    if (f.data != null && m.group(1) != f.data) {
+      throw RespostaInvalida(
+          'a evidência cita a data ${m.group(1)}, mas a sessão $sessaoId é de ${f.data}.');
+    }
+  }
 }
 
 void _idsDeSessaoEm(dynamic v, Set<String> saida) {
@@ -1312,6 +1408,7 @@ class ValidacaoIA {
       pedido: pedido,
       semanal: semanal,
       numeros: semanal ? _numerosDoPedido(pedido) : const <String>{},
+      fatos: _fatosDeSessoes(pedido),
     );
     final ids = <String>{};
     final limpas = <_J>[];
@@ -1441,8 +1538,13 @@ class ValidacaoIA {
       if (eid is! String || !exercicios.containsKey(eid)) {
         throw RespostaInvalida('evidência cita um exercício desconhecido.');
       }
+      final fato = ctx.fatos[eid]?[sid];
+      if (fato == null) {
+        throw RespostaInvalida('o exercício $eid não aparece na sessão $sid.');
+      }
       final t = _texto(e['texto'], 'texto da evidência', 300);
       _conferirNumeros(t, ctx);
+      _conferirFato(t, fato, eid, sid);
       ev.add({'sessaoId': sid, 'exercicioId': eid, 'texto': t});
     }
     if (acao != 'observar' && ev.isEmpty) {
@@ -1485,7 +1587,25 @@ class ValidacaoIA {
           final de = _decimal(a['cargaAtualKg'], 'carga atual', 0, 500);
           final para = _decimal(a['cargaSugeridaKg'], 'carga sugerida', 0, 500);
           if (para == de) throw RespostaInvalida('alteração sem efeito.');
-          if (de > 0 && para > de * 1.25) {
+          if (para <= 0) {
+            throw RespostaInvalida('a carga sugerida precisa ser maior que zero.');
+          }
+          // A carga atual é a da ficha (é com ela que o app confere ao aplicar).
+          final cargaFicha = planejado['cargaKg'];
+          if (cargaFicha is! num || (cargaFicha - de).abs() > 0.01) {
+            throw RespostaInvalida('carga atual não bate com a ficha.');
+          }
+          // Limite: 25% sobre a maior carga que o histórico mostra (ou a da
+          // ficha). Sem carga de referência não há base para sugerir número.
+          var referencia = de.toDouble();
+          for (final f in (ctx.fatos[exId]?.values ?? const <_Fato>[])) {
+            if (f.cargaMax > referencia) referencia = f.cargaMax;
+          }
+          if (referencia <= 0) {
+            throw RespostaInvalida(
+                'sem carga de referência no histórico para sugerir uma carga.');
+          }
+          if (para > referencia * 1.25) {
             throw RespostaInvalida('aumento de carga acima do limite de segurança.');
           }
           saida['alteracao'] = {'cargaAtualKg': de, 'cargaSugeridaKg': para};
