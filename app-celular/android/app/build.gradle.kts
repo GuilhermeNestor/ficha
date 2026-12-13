@@ -29,11 +29,28 @@ android {
         versionName = flutter.versionName
     }
 
+    // Assinatura de release: crie android/key.properties (fora do git) com
+    // storeFile, storePassword, keyAlias e keyPassword. Sem esse arquivo o
+    // build de release continua usando a chave de debug (só para testar).
+    val chaves = java.util.Properties()
+    val arquivoChaves = rootProject.file("key.properties")
+    if (arquivoChaves.exists()) arquivoChaves.inputStream().use { chaves.load(it) }
+
+    signingConfigs {
+        if (arquivoChaves.exists()) {
+            create("release") {
+                storeFile = file(chaves.getProperty("storeFile"))
+                storePassword = chaves.getProperty("storePassword")
+                keyAlias = chaves.getProperty("keyAlias")
+                keyPassword = chaves.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (arquivoChaves.exists()) signingConfigs.getByName("release")
+                            else signingConfigs.getByName("debug")
         }
     }
 }

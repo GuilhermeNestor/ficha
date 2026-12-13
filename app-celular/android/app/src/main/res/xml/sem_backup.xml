@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sem backup automático na nuvem nem transferência entre aparelhos: o banco guarda o token do servidor
+     e as fotos de progresso. O backup de verdade será um arquivo exportado pelo usuário. -->
+<data-extraction-rules>
+    <cloud-backup disableIfNoEncryptionCapabilities="true"><exclude domain="root"/><exclude domain="file"/><exclude domain="database"/><exclude domain="sharedpref"/></cloud-backup>
+    <device-transfer><exclude domain="root"/><exclude domain="file"/><exclude domain="database"/><exclude domain="sharedpref"/></device-transfer>
+</data-extraction-rules>

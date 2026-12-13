@@ -1,0 +1,5 @@
+{"configVersion":2,"packages":[
+{"name":"sqflite","rootUri":"file:///home/claude/rev/app-celular/teste_dart/sqflite","packageUri":"lib/","languageVersion":"3.9"},
+{"name":"path","rootUri":"file:///home/claude/rev/app-celular/teste_dart/path","packageUri":"lib/","languageVersion":"3.9"},
+{"name":"appcel","rootUri":"file:///home/claude/rev/app-celular","packageUri":"lib/","languageVersion":"3.9"}
+]}

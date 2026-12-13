@@ -156,21 +156,10 @@ class _TelaPerfilState extends State<TelaPerfil> {
     });
 
     try {
-      await Banco.instancia.salvarPerfil({
-        'nome': _nome.text,
-        'nascimento': _nascimento?.millisecondsSinceEpoch,
-        'sexo': _sexo,
-        'alturaCm': _altura.text,
-        'objetivo': _objetivo,
-        'nivel': _nivel,
-        'diasPorSemana': _dias,
-        'pesoMetaKg': _pesoMeta.text,
-        'gorduraMetaPct': _gorduraMeta.text,
-        'observacoes': _obs.text,
-      });
-
-      // Peso atual: se mudou, registra como medida de hoje.
+      // Peso atual: se mudou, vira medida de hoje. Perfil e peso são salvos
+      // juntos (ou nenhum dos dois).
       final novo = _numero(_peso.text);
+      Json? medida;
       if (novo != null) {
         final anterior = _pesoRegistrado;
         if (anterior == null || (anterior - novo).abs() > 0.04) {
@@ -185,14 +174,29 @@ class _TelaPerfilState extends State<TelaPerfil> {
               ultimaDia.year == hoje.year &&
               ultimaDia.month == hoje.month &&
               ultimaDia.day == hoje.day;
-
-          _ultimaMedida = await Banco.instancia.salvarMedida({
+          medida = {
             if (ultima != null && mesmoDia) ...ultima,
             'data': dataMs,
             'pesoKg': novo,
-          });
-          _pesoRegistrado = novo;
+          };
         }
+      }
+
+      final salva = await Banco.instancia.salvarPerfilComMedida({
+        'nome': _nome.text,
+        'nascimento': _nascimento?.millisecondsSinceEpoch,
+        'sexo': _sexo,
+        'alturaCm': _altura.text,
+        'objetivo': _objetivo,
+        'nivel': _nivel,
+        'diasPorSemana': _dias,
+        'pesoMetaKg': _pesoMeta.text,
+        'gorduraMetaPct': _gorduraMeta.text,
+        'observacoes': _obs.text,
+      }, medida);
+      if (salva != null) {
+        _ultimaMedida = salva;
+        _pesoRegistrado = novo;
       }
 
       if (!mounted) return;

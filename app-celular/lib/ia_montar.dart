@@ -314,8 +314,18 @@ class _TelaRascunhoState extends State<TelaRascunho> {
     try {
       final a = await Banco.instancia.obterAvaliacao(widget.avaliacaoId);
       if (!mounted) return;
+      // Fichas deste rascunho que já foram adicionadas antes (tela reaberta).
+      final ja = <int>{};
+      final lista = (a?['resposta'] is Map && (a!['resposta'] as Map)['rascunho'] is Map)
+          ? (((a['resposta'] as Map)['rascunho'] as Map)['fichas'] as List? ?? const [])
+          : const [];
+      for (var i = 0; i < lista.length; i++) {
+        if (await Banco.instancia.fichaDoRascunhoJaAdicionada('${widget.avaliacaoId}:$i')) ja.add(i);
+      }
+      if (!mounted) return;
       setState(() {
         _avaliacao = a;
+        _salvas.addAll(ja);
         _carregando = false;
         _erro = a == null ? 'Avaliação não encontrada.' : null;
       });
@@ -364,7 +374,8 @@ class _TelaRascunhoState extends State<TelaRascunho> {
 
     setState(() => _salvando = i);
     try {
-      await Banco.instancia.confirmarFichaDoRascunho(ficha);
+      await Banco.instancia.confirmarFichaDoRascunho(ficha,
+          origem: '${widget.avaliacaoId}:$i');
       if (!mounted) return;
       setState(() {
         _salvas.add(i);
