@@ -1332,7 +1332,48 @@ class Banco {
   /// Guarda a resposta JÁ VALIDADA e cria as sugestões (uma vez só).
   Future<void> concluirAvaliacao(String id, Json resposta) async {
     final db = await database;
-    await db.transaction((tx) async {
+    await db.transaction((tx) => _concluirAvaliacaoTx(tx, id, resposta));
+  }
+
+  /// Cria e conclui numa única transação (item da caixa do servidor).
+  /// Uma interrupção no meio não deixa avaliação pendente marcada como lida.
+  /// Se já existe pendente (versão antiga interrompida), conclui agora.
+  /// Devolve true se a avaliação foi concluída por esta chamada.
+  Future<bool> importarAvaliacaoConcluida({
+    required String id,
+    required String tipo,
+    String? fichaId,
+    required Json pedido,
+    required Json resposta,
+  }) async {
+    final db = await database;
+    return db.transaction((tx) async {
+      final antes = await tx.query('avaliacoes_ia',
+          columns: ['estado'], where: 'id = ?', whereArgs: [id]);
+      if (antes.isNotEmpty && antes.first['estado'] == 'concluida') {
+        return false;
+      }
+      await tx.insert(
+        'avaliacoes_ia',
+        {
+          'id': id,
+          'tipo': tipo,
+          'ficha_id': fichaId,
+          'criado': DateTime.now().millisecondsSinceEpoch,
+          'estado': 'pendente',
+          'demonstracao': resposta['demonstracao'] == true ? 1 : 0,
+          'pedido': jsonEncode(pedido),
+        },
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
+      await _concluirAvaliacaoTx(tx, id, resposta);
+      return true;
+    });
+  }
+
+  Future<void> _concluirAvaliacaoTx(
+      DatabaseExecutor tx, String id, Json resposta) async {
+    {
       final l = await tx.query('avaliacoes_ia', where: 'id = ?', whereArgs: [id]);
       if (l.isEmpty) throw Exception('Avaliação não encontrada.');
       if (l.first['estado'] == 'concluida') return; // idempotente
@@ -1394,7 +1435,7 @@ class Banco {
         await tx.delete('ia_ajustes',
             where: 'chave = ?', whereArgs: ['ia_revisao_antecipada']);
       }
-    });
+    }
   }
 
   Future<void> falharAvaliacao(String id, String erro) async {

@@ -257,7 +257,8 @@ class ServicoAutomatico {
   static Future<bool> importarItem(Json item) async {
     final b = Banco.instancia;
     final id = item['id'] as String;
-    if (await b.obterAvaliacao(id) != null) return false;
+    final existente = await b.obterAvaliacao(id);
+    if (existente != null && existente['estado'] == 'concluida') return false;
 
     final pedido = Json.from(item['pedido'] as Map);
     if (pedido['avaliacaoId'] != id) {
@@ -266,15 +267,13 @@ class ServicoAutomatico {
     final valida = ValidacaoIA.validarResposta(item['resposta'], pedido);
     final tipo = pedido['tipo'] as String;
     final fichaId = (pedido['fichaEmAnalise'] as Map?)?['id'] as String?;
-    await b.criarAvaliacao(
+    return b.importarAvaliacaoConcluida(
       id: id,
       tipo: tipo,
       fichaId: fichaId,
       pedido: pedido,
-      demonstracao: valida['demonstracao'] == true,
+      resposta: valida,
     );
-    await b.concluirAvaliacao(id, valida);
-    return true;
   }
 
   /// Pede ao servidor uma análise agora (teste). O resultado chega pela caixa.
