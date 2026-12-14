@@ -1,10 +1,10 @@
 {
-  "name": "helloworld",
+  "name": "ficha-relogio",
   "version": "1.0.0",
   "description": "",
   "main": "app.js",
   "scripts": {
-    "test": "node --no-warnings --import ./test/registrar.mjs --test test/relogio.test.mjs test/fluxo.test.mjs"
+    "test": "node --no-warnings --import ./test/registrar.mjs --test test/*.test.mjs"
   },
   "author": "",
   "license": "ISC",

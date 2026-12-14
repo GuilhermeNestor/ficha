@@ -47,3 +47,5 @@ export class Vibrator {
   setMode() {}
 }
 export const BasePage = pagina => pagina;
+export const BaseSideService = servico => servico;
+export const BaseApp = app => app;

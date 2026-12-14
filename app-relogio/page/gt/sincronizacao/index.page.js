@@ -216,9 +216,13 @@ Page(BasePage({
       const resposta = await this.pedir({
         method: "fichas.obter",
 
+        // O pacote do relógio vai junto: se o celular foi reinstalado ou
+        // perdeu as fichas, ele as recupera daqui em vez de recusar.
+        // Celulares antigos ignoram o campo.
         params: {
           versao: 1,
           revisao: atual.revisao,
+          pacote: atual,
         },
       });
 
