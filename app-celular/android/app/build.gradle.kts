@@ -30,15 +30,25 @@ android {
     }
 
     // Assinatura de release: crie android/key.properties (fora do git) com
-    // storeFile, storePassword, keyAlias e keyPassword. Sem esse arquivo o
-    // build de release continua usando a chave de debug (só para testar).
+    // storeFile, storePassword, keyAlias e keyPassword, e guarde o .jks com
+    // backup. A MESMA chave deve assinar todas as versões: trocar de chave
+    // obriga a desinstalar, e desinstalar apaga o banco do celular.
+    // Sem key.properties o build de release FALHA, para nunca sair um APK
+    // assinado com a chave de debug por engano. Para um teste rápido:
+    //   flutter build apk --release -PassinaturaDebug=true
     val chaves = java.util.Properties()
     val arquivoChaves = rootProject.file("key.properties")
     if (arquivoChaves.exists()) arquivoChaves.inputStream().use { chaves.load(it) }
+    val permitirDebug = project.findProperty("assinaturaDebug") == "true"
 
     signingConfigs {
         if (arquivoChaves.exists()) {
             create("release") {
+                for (campo in listOf("storeFile", "storePassword", "keyAlias", "keyPassword")) {
+                    require(!chaves.getProperty(campo).isNullOrBlank()) {
+                        "key.properties sem o campo $campo"
+                    }
+                }
                 storeFile = file(chaves.getProperty("storeFile"))
                 storePassword = chaves.getProperty("storePassword")
                 keyAlias = chaves.getProperty("keyAlias")
@@ -49,9 +59,23 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (arquivoChaves.exists()) signingConfigs.getByName("release")
-                            else signingConfigs.getByName("debug")
+            signingConfig = when {
+                arquivoChaves.exists() -> signingConfigs.getByName("release")
+                permitirDebug -> signingConfigs.getByName("debug")
+                else -> null
+            }
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val pedeRelease = allTasks.any { it.name.contains("Release") && it.project == project }
+    if (pedeRelease && !rootProject.file("key.properties").exists() &&
+        project.findProperty("assinaturaDebug") != "true") {
+        throw GradleException(
+            "Falta android/key.properties com a chave definitiva. " +
+            "Veja docs/PROJETO.md (Assinatura). Para teste: -PassinaturaDebug=true"
+        )
     }
 }
 
