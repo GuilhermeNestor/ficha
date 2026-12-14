@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
 
+import 'package:file_picker/file_picker.dart';
+import 'package:share_plus/share_plus.dart';
+
+import 'backup.dart';
 import 'banco.dart';
 import 'esforco.dart';
 import 'home_ia.dart';
@@ -334,6 +338,72 @@ class _TelaInicialState extends State<TelaInicial>
     );
   }
 
+  void _avisar(String texto) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(texto)));
+  }
+
+  Future<void> _fazerBackup() async {
+    _avisar('Gerando backup…');
+    try {
+      final arquivo = await Backup.instancia.criar();
+      await SharePlus.instance.share(
+        ShareParams(
+          title: 'Backup da Ficha de Treino',
+          text: 'Guarde este arquivo fora do celular (Drive, e-mail, PC).',
+          files: [XFile(arquivo.path, mimeType: 'application/octet-stream')],
+        ),
+      );
+    } catch (e) {
+      _avisar('Backup não concluído: ${mensagemErro(e)}');
+    }
+  }
+
+  Future<void> _restaurarBackup() async {
+    try {
+      final escolha = await FilePicker.platform.pickFiles(type: FileType.any);
+      final caminho = escolha?.files.single.path;
+      if (caminho == null) return;
+      final m = await Backup.instancia.conferir(caminho);
+      if (!mounted) return;
+      final data = DateTime.fromMillisecondsSinceEpoch(m['criadoEm'] as int);
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (contexto) => AlertDialog(
+          title: const Text('Restaurar backup?'),
+          content: Text(
+            'Backup de ${data.day}/${data.month}/${data.year} '
+            '${data.hour}:${data.minute.toString().padLeft(2, '0')}\n'
+            '${m['treinos']} treinos · ${m['fichas']} fichas · '
+            '${m['medidas']} medidas · ${m['fotos']} fotos\n\n'
+            'Os dados atuais deste celular serão substituídos pelos do backup. '
+            'Uma cópia do banco atual fica guardada no aparelho. '
+            'Treinos pendentes no relógio continuam lá e podem ser '
+            'sincronizados depois.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(contexto, false),
+              child: const Text('Cancelar'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(contexto, true),
+              child: const Text('Restaurar'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+      final r = await Backup.instancia.restaurar(caminho);
+      await _carregar();
+      if (mounted) setState(() => _iaTick++);
+      _avisar('Backup restaurado: ${r['treinos']} treinos, '
+          '${r['fotosRestauradas']} fotos.');
+    } catch (e) {
+      _avisar('Não foi possível restaurar: ${mensagemErro(e)}');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -356,6 +426,17 @@ class _TelaInicialState extends State<TelaInicial>
               onPressed: _carregando ? null : _carregar,
               icon: const Icon(Icons.refresh),
             ),
+          PopupMenuButton<String>(
+            tooltip: 'Backup',
+            onSelected: (opcao) {
+              if (opcao == 'backup') _fazerBackup();
+              if (opcao == 'restaurar') _restaurarBackup();
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'backup', child: Text('Fazer backup completo')),
+              PopupMenuItem(value: 'restaurar', child: Text('Restaurar backup')),
+            ],
+          ),
         ],
       ),
       body: SafeArea(child: _conteudo()),

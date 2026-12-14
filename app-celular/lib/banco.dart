@@ -722,6 +722,22 @@ class Banco {
     }
   }
 
+  // ---------- Backup ----------
+
+  Future<String> caminhoBanco() async =>
+      join(await getDatabasesPath(), 'ficha_treino.db');
+
+  /// Fecha a conexão para trocar o arquivo do banco. O próximo acesso a
+  /// [database] reabre o arquivo e roda as migrações pendentes.
+  Future<void> fecharParaRestaurar() async {
+    final aberta = _abertura;
+    _abertura = null;
+    if (aberta == null) return;
+    try {
+      await (await aberta).close();
+    } catch (_) {}
+  }
+
   // ---------- Fotos (ficam só neste aparelho) ----------
 
   Future<Directory> pastaFotos() async {
