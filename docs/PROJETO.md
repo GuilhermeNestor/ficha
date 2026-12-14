@@ -82,8 +82,8 @@ flutter devices
 flutter run
 ~~~
 
-O teste de widget do projeto com IA ainda é o exemplo de contador; não serve
-como evidência de que a sincronização ou o Personal funcionam.
+O `flutter test` agora roda testes de unidade (backup, fichas do relógio, URL, medidas);
+as verificações com SQLite ficam em `teste_dart/rodar_todos.sh`.
 
 No pacote Node revisado, com Node >=22.13, rodar na pasta de package.json:
 
@@ -98,6 +98,50 @@ Teste de integração prioritário: sincronizar duas sessões conhecidas de supi
 perguntar pela primeira e pela última na aba Personal e conferir data, carga e
 reps por série contra o SQLite. Repetir offline, após reconectar e após reenviar
 o mesmo treino. Nunca usar dados reais como fixture versionada.
+
+## Entrega de 14/12/2026 (branch v4-estabilizacao)
+
+Commits de 7a7d769 a este. Banco continua na versão 6 (sem migração nova).
+Situação: **no Git**. Nada instalado nem validado em aparelho.
+
+| Área | O que mudou | Verificado aqui |
+|---|---|---|
+| Relógio | 36 testes novos (50 no total): resultado sem perda/duplicação com ACK perdido, ACK de outro treino, séries não persistidas, falha de gravação; revisões de ficha; pausa/retomada; app-side. `fichas.obter` envia o pacote do relógio. | `npm test`: 50/50 |
+| Contador de reps | `tool/avaliar-detector.mjs` mede o detector com gravações rotuladas exportadas pelo celular. Teste sintético: erro máx. 1 rep, médio 0,67 (erro no início/fim da série). | `npm test` |
+| Fichas | Celular recupera as fichas do relógio quando está atrás (reinstalado): relógio vence no mesmo ID, fichas só do celular ficam, revisão sobe acima da do relógio. | sintaxe; `verificar_fichas_relogio.dart` escrito |
+| Backup | Menu ⋮ na tela inicial: backup completo (.fichabackup: banco + fotos, checksums) e restauração com conferência, cópia do banco anterior em `ficha_treino.db.antes-restauracao`. Dependência nova: `file_picker`. | sintaxe; `verificar_backup.dart` escrito |
+| Personal | Importação da caixa atômica (pendência 3); histórico e chat funcionam com a revisão semanal desligada e o chat avisa até quando tem dados (pendência 1). | sintaxe; `verificar_importacao_ia.dart` escrito |
+| Android | Release sem `key.properties` falha (antes usava a chave de debug). Legado com applicationId `.legado`. | não compilado |
+
+Os testes Dart **não foram executados** (sem SDK Dart no ambiente usado); só a
+sintaxe foi conferida com um parser. Rode no PC:
+
+~~~powershell
+cd app-celular
+flutter pub get
+flutter analyze
+flutter test
+# Dart puro + SQLite real (WSL/Git Bash com dart no PATH):
+sh teste_dart/rodar_todos.sh
+~~~
+
+### Assinatura definitiva (fazer uma vez, nesta ordem)
+
+1. No app atual: ⋮ > Fazer backup completo. Guarde o arquivo fora do celular.
+2. Gere a chave: `keytool -genkey -v -keystore ficha.jks -keyalg RSA -keysize 2048 -validity 10000 -alias ficha`.
+   Guarde o .jks e as senhas com backup (perder a chave = não conseguir atualizar).
+3. Crie `app-celular/android/key.properties` (já está no .gitignore):
+   `storeFile=C:/caminho/ficha.jks`, `storePassword=...`, `keyAlias=ficha`, `keyPassword=...`.
+4. Sincronize o relógio, desinstale o app antigo (assinatura de debug), instale
+   `flutter build apk --release` e use ⋮ > Restaurar backup.
+   Daí em diante as atualizações instalam por cima, sem perder dados.
+
+### Ainda pendente
+
+- Servidor (API Node /opt/fp e Hermes) não está no Git: precisa do pacote para versionar.
+- Tudo que depende do Balance físico: tela apagada, bateria, travamentos, precisão real.
+- Paginação do chat (pendência 2), ligação sugestão→sessão testada (4) e estado real do agente (5) dependem do servidor.
+- Token fixo entre app-side e celular (loopback) continua no código.
 
 ## Atualização deste guia
 
