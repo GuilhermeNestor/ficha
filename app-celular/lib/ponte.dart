@@ -124,6 +124,15 @@ class Ponte extends ChangeNotifier {
           if (revisao is! int || revisao < 0) {
             throw Exception('Revisão do relógio inválida.');
           }
+          // Relógio novo manda as próprias fichas: recupera aqui se o
+          // celular perdeu as dele (reinstalação, banco restaurado antigo).
+          final doRelogio = params['pacote'];
+          if (doRelogio is Map) {
+            final n = await Banco.instancia.mesclarFichasDoRelogio(
+              Json.from(doRelogio),
+            );
+            if (n > 0) _informar('$n ficha(s) recuperada(s) do relógio.');
+          }
           final pacote = await Banco.instancia.exportarFichas();
           if (revisao > (pacote['revisao'] as int)) {
             throw Exception(

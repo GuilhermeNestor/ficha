@@ -20,6 +20,44 @@ String novoId(String prefixo) {
   return '${prefixo}_$partes';
 }
 
+/// Ficha no formato do celular a partir do pacote do relógio
+/// (descarta campos só do relógio, como nomeLegado).
+Json fichaDoRelogio(Json f) {
+  final exercicios = f['exercicios'];
+  return {
+    'id': f['id'],
+    'nome': f['nome'],
+    'exercicios': exercicios is List
+        ? exercicios.map((e) {
+            final m = e is Map ? e : const {};
+            return <String, dynamic>{
+              'id': m['id'],
+              'nome': m['nome'],
+              'series': m['series'],
+              'reps': m['reps'],
+              'carga': m['carga'],
+              'descanso': m['descanso'],
+            };
+          }).toList()
+        : exercicios,
+  };
+}
+
+/// Compara o que o relógio usa de uma ficha. 40 e 40.0 são iguais.
+bool mesmaFicha(Json a, Json b) {
+  if (a['id'] != b['id'] || a['nome'] != b['nome']) return false;
+  final ea = a['exercicios'], eb = b['exercicios'];
+  if (ea is! List || eb is! List || ea.length != eb.length) return false;
+  for (var i = 0; i < ea.length; i++) {
+    final x = ea[i], y = eb[i];
+    if (x is! Map || y is! Map) return false;
+    for (final k in const ['id', 'nome', 'series', 'reps', 'carga', 'descanso']) {
+      if (x[k] != y[k]) return false;
+    }
+  }
+  return true;
+}
+
 /// Poses das fotos de evolução.
 const vistasFoto = <String, String>{
   'frente': 'Frente',
@@ -1988,6 +2026,85 @@ class Banco {
           return jsonDecode(linha['conteudo'] as String);
         }).toList(),
       };
+    });
+  }
+
+  /// Recupera no celular as fichas que estão no relógio.
+  ///
+  /// Toda edição no celular sobe a revisão. Então, se o relógio está à frente
+  /// (ou na mesma revisão com conteúdo diferente), o celular perdeu dados
+  /// (reinstalação, banco novo) e o conteúdo do relógio é o mais recente:
+  /// fichas do relógio entram ou substituem as de mesmo ID; fichas que só
+  /// existem no celular continuam. A revisão final fica acima das duas, para
+  /// o relógio aceitar o pacote mesclado. Tudo numa transação.
+  ///
+  /// Devolve quantas fichas foram gravadas (0 = nada a recuperar).
+  Future<int> mesclarFichasDoRelogio(Json pacote) async {
+    final revRelogio = pacote['revisao'];
+    final lista = pacote['fichas'];
+    if (pacote['versao'] != 1 ||
+        revRelogio is! int ||
+        revRelogio < 0 ||
+        lista is! List ||
+        lista.length > 20) {
+      throw Exception('Fichas do relógio inválidas.');
+    }
+    final doRelogio = <Json>[];
+    for (final item in lista) {
+      if (item is! Map) throw Exception('Fichas do relógio inválidas.');
+      final f = fichaDoRelogio(Json.from(item));
+      _validarFicha(f);
+      doRelogio.add(f);
+    }
+
+    final db = await database;
+    return db.transaction((tx) async {
+      final linha = await tx.query(
+        'configuracao',
+        where: 'chave = ?',
+        whereArgs: ['revisao_fichas'],
+      );
+      final revCelular = linha.single['valor'] as int;
+      final atuais = <String, Json>{
+        for (final l in await tx.query('fichas', columns: ['id', 'conteudo']))
+          l['id'] as String:
+              Json.from(jsonDecode(l['conteudo'] as String) as Map),
+      };
+
+      final diferentes = doRelogio
+          .where((f) => atuais[f['id']] == null ||
+              !mesmaFicha(atuais[f['id']]!, f))
+          .toList();
+      final relogioAFrente = revRelogio > revCelular ||
+          (revRelogio == revCelular && diferentes.isNotEmpty) ||
+          (atuais.isEmpty && doRelogio.isNotEmpty);
+      if (!relogioAFrente) return 0;
+
+      for (final f in diferentes) {
+        final antiga = atuais[f['id']];
+        if (antiga == null) {
+          await _gravarFichaTx(tx, f);
+          continue;
+        }
+        // Mantém campos que só o celular guarda (ex.: dados da IA).
+        final exAntigos = <dynamic, Map>{
+          for (final e in (antiga['exercicios'] as List? ?? const []))
+            if (e is Map) e['id']: e,
+        };
+        await _gravarFichaTx(tx, {
+          ...antiga,
+          'nome': f['nome'],
+          'exercicios': [
+            for (final e in f['exercicios'] as List)
+              {...?exAntigos[(e as Map)['id']], ...e},
+          ],
+        });
+      }
+      await tx.rawUpdate(
+        'UPDATE configuracao SET valor = MAX(valor, ?) WHERE chave = ?',
+        [revRelogio + 1, 'revisao_fichas'],
+      );
+      return diferentes.length;
     });
   }
 
