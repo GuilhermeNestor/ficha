@@ -84,10 +84,16 @@ class _TelaChatPersonalState extends State<TelaChatPersonal> {
     });
     try {
       // Garante que o servidor já viu os treinos mais recentes antes de responder.
-      await ServicoAutomatico.sincronizar();
+      await ServicoAutomatico.sincronizar(forcar: true);
+      final ate = await ServicoAutomatico.dadosDesatualizadosAte();
       await ServicoAutomatico.chamar('POST', '/chat', {'id': _novoId(), 'mensagem': t});
       _texto.clear();
       await _atualizar();
+      if (ate != null && mounted) {
+        setState(() => _erro =
+            'Não consegui enviar seus treinos mais recentes. O Personal '
+            'tem dados até $ate; a resposta pode não considerar o último treino.');
+      }
     } catch (e) {
       if (mounted) setState(() => _erro = e.toString().replaceFirst('Exception: ', ''));
     } finally {

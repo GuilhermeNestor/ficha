@@ -37,12 +37,28 @@ class ServicoAutomatico {
     return '${uri.scheme}://${uri.host}$porta$caminho';
   }
 
-  static Future<bool> ativo() async {
+  /// Hermes configurado (provedor http com URL válida). Basta isso para
+  /// enviar o histórico e conversar: o chat precisa dos treinos mesmo com a
+  /// revisão semanal desligada.
+  static Future<bool> conectado() async {
     final b = Banco.instancia;
     if ((await b.ajuste('ia_provedor')) != 'http') return false;
-    if ((await b.ajuste('ia_auto')) == '0') return false;
     final url = await b.ajuste('ia_url');
     return url != null && baseDaUrl(url) != null;
+  }
+
+  /// Revisão semanal automática ligada (escolha explícita do usuário).
+  static Future<bool> ativo() async {
+    if (!await conectado()) return false;
+    return (await Banco.instancia.ajuste('ia_auto')) != '0';
+  }
+
+  /// Até que dia o servidor tem os treinos, ou null se tudo foi enviado.
+  /// O chat usa para avisar que a resposta pode estar desatualizada.
+  static Future<String?> dadosDesatualizadosAte() async {
+    final b = Banco.instancia;
+    if ((await b.ajuste('ia_auto_pendente')) != '1') return null;
+    return await b.ajuste('ia_auto_dados_ate') ?? 'nenhum treino enviado';
   }
 
   /// Marca que há dados novos a enviar. Fica salvo no SQLite: se o app
@@ -59,7 +75,7 @@ class ServicoAutomatico {
   /// Nunca lança: o app não depende disso. Devolve true se enviou algo.
   static Future<bool> sincronizar({bool forcar = false}) async {
     try {
-      if (!await ativo()) return false;
+      if (!await conectado()) return false;
       final b = Banco.instancia;
       final pendente = (await b.ajuste('ia_auto_pendente')) == '1';
       final agora = DateTime.now();
@@ -215,7 +231,7 @@ class ServicoAutomatico {
   /// são novas. Nunca lança.
   static Future<int> buscarCaixa({bool forcar = false}) async {
     try {
-      if (!await ativo()) return 0;
+      if (!await conectado()) return 0;
       final agora = DateTime.now();
       if (!forcar &&
           _ultimaCaixa != null &&
@@ -278,7 +294,7 @@ class ServicoAutomatico {
 
   /// Pede ao servidor uma análise agora (teste). O resultado chega pela caixa.
   static Future<void> analisarAgora() async {
-    if (!await ativo()) throw ErroIA('Ligue o Hermes e a análise automática.');
+    if (!await conectado()) throw ErroIA('Configure o Hermes (URL do servidor) primeiro.');
     await sincronizar(forcar: true);
     await _chamar('POST', '/automatico/rodar-agora', <String, Object?>{});
   }
