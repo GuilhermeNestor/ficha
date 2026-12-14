@@ -1,29 +1,32 @@
 import * as hmUI from "@zos/ui";
 import { px } from "@zos/utils";
-import { replace } from "@zos/router";
 import {
   onDigitalCrown,
   offDigitalCrown,
+  onGesture, offGesture, GESTURE_LEFT, GESTURE_RIGHT,
 } from "@zos/interaction";
-import * as display from "@zos/display";
 import { DEVICE_WIDTH, DEVICE_HEIGHT } from "../layout.js";
 import { aviso } from "../aviso.js";
-import { salvarSessao } from "../sessao.js";
-import { vibrar } from "../vibracao.js";
+import { abrir, ir, persistir } from "../fluxo.js";
+import { pausar, semDescanso } from "../treino.js";
 
 Page({
-  onInit(params) {
-    try {
-      this.p = JSON.parse(params) || {};
-    } catch (_) {
-      this.p = {};
-    }
-  },
-
   build() {
-    let p = this.p;
-    let total = p.descanso || 60;
-    let fim = p.fimAbs || Date.now() + total * 1000;
+    let p, ficha;
+    try {
+      const atual = abrir("descanso");
+      if (!atual) return;
+      p = atual.p;
+      ficha = atual.ficha;
+      if (!Number.isFinite(p.fimAbs) || !(p.descanso > 0)) throw new Error("Descanso inválido");
+      if (p.fimAbs <= Date.now()) {
+        ir(semDescanso(p), ficha);
+        return;
+      }
+      if (!p.alarmeId) p = persistir(p, ficha);
+    } catch (e) { aviso(e.message); return; }
+    let total = p.descanso;
+    let fim = p.fimAbs;
     let acumulado = 0;
     let timer = null;
     let saiu = false;
@@ -43,11 +46,6 @@ Page({
       align_v: hmUI.align.CENTER_V,
       text_style: hmUI.text_style.ELLIPSIS,
     });
-
-    try {
-      display.setPageBrightTime({ brightTime: 300000 });
-      display.pauseDropWristScreenOff({ duration: 300000 });
-    } catch (_) {}
 
     hmUI.createWidget(hmUI.widget.FILL_RECT, {
       x: 0,
@@ -69,117 +67,61 @@ Page({
     });
 
     texto(
-      110, 58, 260, 40,
+      110, 48, 260, 40,
       "DESCANSO",
       26,
       0x168cff
     );
 
     const numero = texto(
-      90, 104, 300, 170, "", 150
+      90, 84, 300, 160, "", 150
     );
 
     texto(
-      100, 276, 280, 28,
+      100, 244, 280, 28,
       "GIRE A COROA: ±5 s",
       18,
       0xaaaaaa
     );
 
     texto(
-      90, 308, 300, 40,
+      90, 274, 300, 38,
       `PRÓXIMA  ${p.carga ?? 0} kg`,
       28
     );
 
     const parar = () => {
-      saiu = true;
-
-      if (timer !== null) {
-        clearTimeout(timer);
-      }
-
-      offDigitalCrown();
-    };
-
-    this.limpar = parar;
-
-    const erro = (e) => {
-      parar();
-
-      aviso(e.message, () =>
-        replace({
-          url: "page/gt/descanso/index.page",
-          params: JSON.stringify({
-            ...p,
-            descanso: total,
-            fimAbs: fim,
-          }),
-        })
-      );
-    };
-
-    const voltar = () => {
       if (saiu) return;
-
+      saiu = true;
+      if (timer !== null) clearTimeout(timer);
+      offDigitalCrown();
+      offGesture();
+    };
+    this.limpar = parar;
+    const navegar = acao => {
+      if (saiu) return;
       parar();
-
-      const proxima = {
-        ...p,
-        fase: "exercicio",
-        reps: 0,
-      };
-
-      delete proxima.fimAbs;
-      delete proxima.descanso;
-
+      const dados = acao === "pausa" ? pausar(p, Date.now())
+        : acao === "pular" ? semDescanso(p) : p;
       const executar = () => {
-        try {
-          const s = salvarSessao(proxima);
-
-          vibrar("fim");
-
-          replace({
-            url: "page/gt/exercicio/index.page",
-            params: JSON.stringify(s),
-          });
-        } catch (e) {
-          aviso(e.message, executar);
-        }
+        try { ir(dados, ficha, acao === "lista" || acao === "home" ? acao : undefined); }
+        catch (e) { aviso(e.message, executar); }
       };
-
       executar();
     };
-
-    hmUI.createWidget(hmUI.widget.BUTTON, {
-      x: px(120),
-      y: px(366),
-      w: px(240),
-      h: px(60),
-      radius: px(30),
-      normal_color: 0x202020,
-      press_color: 0x353535,
-      text: "PULAR",
-      text_size: px(24),
-      color: 0xffffff,
-      click_func: voltar,
+    const botao = (x,y,w,text,acao) => hmUI.createWidget(hmUI.widget.BUTTON, {
+      x: px(x), y: px(y), w: px(w), h: px(52), radius: px(26),
+      normal_color: 0x202020, press_color: 0x353535,
+      text, text_size: px(21), color: 0xffffff, click_func: () => navegar(acao),
     });
-
-    const salvar = () => {
-      try {
-        p = salvarSessao({
-          ...p,
-          fase: "descanso",
-          descanso: total,
-          fimAbs: fim,
-        });
-
-        return true;
-      } catch (e) {
-        erro(e);
-        return false;
-      }
-    };
+    botao(86, 318, 149, "LISTA", "lista");
+    botao(245, 318, 149, "PAUSAR", "pausa");
+    botao(136, 378, 208, "PULAR", "pular");
+    onGesture({callback: g => {
+      if (g !== GESTURE_LEFT && g !== GESTURE_RIGHT) return false;
+      navegar(g === GESTURE_LEFT ? "lista" : "home");
+      return true;
+    }});
 
     const atualizar = () => {
       if (saiu) return;
@@ -208,11 +150,9 @@ Page({
       });
 
       if (restante <= 0) {
-        voltar();
+        navegar("pular");
       }
     };
-
-    if (!salvar()) return;
 
     onDigitalCrown({
       callback: (key, degree) => {
@@ -235,8 +175,13 @@ Page({
         fim = Date.now() + novo;
         total = Math.max(5, Math.ceil(novo / 1000));
 
-        if (salvar()) {
+        try {
+          if (novo === 0) return navegar("pular");
+          p = persistir({ ...p, descanso: total, fimAbs: fim }, ficha);
           atualizar();
+        } catch (e) {
+          parar();
+          aviso(e.message, () => ir(p, ficha));
         }
       },
     });
@@ -245,7 +190,7 @@ Page({
       atualizar();
 
       if (!saiu) {
-        timer = setTimeout(quadro, 50);
+        timer = setTimeout(quadro, 200);
       }
     };
 

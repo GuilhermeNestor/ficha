@@ -83,6 +83,12 @@ export function criarResultado(p, ficha) {
     throw new Error("Horários inválidos");
   }
 
+  if (p.pausaMs != null && (!Number.isInteger(p.pausaMs) ||
+      p.pausaMs < 0 || p.pausaMs > p.fim - p.inicio)) {
+    throw new Error("Tempo de pausa inválido");
+  }
+  const ultimas = Object.create(null);
+  for (const serie of p.seriesRealizadas || []) ultimas[serie.exercicioId] = serie.carga;
   return {
     versao: 1,
     id: p.id || `treino_${p.inicio}_${p.t}`,
@@ -90,7 +96,9 @@ export function criarResultado(p, ficha) {
     fichaNome: ficha.nome,
     inicio: p.inicio,
     fim: p.fim,
+    // O protocolo v1 exige a duração bruta. O cliente novo desconta a pausa.
     duracaoMs: p.fim - p.inicio,
+    ...(p.pausaMs > 0 ? { pausaMs: p.pausaMs } : {}),
     seriesConcluidas: p.feitas || 0,
     exerciciosConcluidos: p.exs || 0,
 
@@ -103,12 +111,12 @@ export function criarResultado(p, ficha) {
     cargas: ficha.exercicios
       .filter((ex) =>
         !Array.isArray(p.seriesRealizadas) ||
-        p.seriesRealizadas.some((s) => s.exercicioId === ex.id)
+        ultimas[ex.id] != null
       )
       .map((ex) => ({
       exercicioId: ex.id,
       exercicioNome: ex.nome,
-      ultimaCarga: ultimaCarga(ficha, ex),
+      ultimaCarga: ultimas[ex.id] ?? ultimaCarga(ficha, ex),
     })),
 
     estado: "pendente",

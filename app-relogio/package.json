@@ -4,7 +4,7 @@
   "description": "",
   "main": "app.js",
   "scripts": {
-    "test": "node --no-warnings --import ./test/registrar.mjs --test test/relogio.test.mjs"
+    "test": "node --no-warnings --import ./test/registrar.mjs --test test/relogio.test.mjs test/fluxo.test.mjs"
   },
   "author": "",
   "license": "ISC",

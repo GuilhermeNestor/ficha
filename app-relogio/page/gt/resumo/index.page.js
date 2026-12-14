@@ -7,9 +7,9 @@ import { carregarFichas } from "../ficha.js";
 import {
   limparSessao,
   carregarSessao,
-  prepararFinalizacao,
 } from "../sessao.js";
-import { salvarResultado, criarResultado } from "../resultados.js";
+import { salvarResultado } from "../resultados.js";
+import { reabrirAoAcordar } from "../fluxo.js";
 import { aviso } from "../aviso.js";
 
 const LIMA = 0xb6ff00;
@@ -31,57 +31,34 @@ function formatarTempo(ms) {
 }
 
 Page({
-  onInit(params) {
-    let p = {};
-
-    try {
-      p = JSON.parse(params);
-    } catch (e) {}
-
-    this.p = p;
-  },
-
   build() {
-    let p = this.p;
-    let resultado;
-
+    reabrirAoAcordar(false);
+    let resultado, totalEx;
     try {
       const sessao = carregarSessao();
-
-      if (sessao && sessao.fase === "finalizacao") {
-        p = sessao;
+      if (!sessao || sessao.fase !== "finalizacao") {
+        replace({ url: "page/gt/home/index.page" });
+        return;
       }
-
-      if (p.resultado) {
-        resultado = p.resultado;
-      } else {
-        const ficha = carregarFichas()[p.t || 0];
-
-        p = { ...p, fim: p.fim || Date.now() };
-
-        resultado = criarResultado(p, ficha);
-        prepararFinalizacao(p, resultado);
-      }
-
+      resultado = sessao.resultado;
       salvarResultado(resultado);
+      // Falha ao ler a ficha não deve impedir o envio de um resultado já pronto.
+      totalEx = resultado.cargas.length;
+      try {
+        const ficha = carregarFichas()[sessao.t];
+        if (ficha && ficha.id === resultado.fichaId) totalEx = ficha.exercicios.length;
+      } catch (_) {}
       limparSessao();
     } catch (e) {
-      aviso(e.message, () =>
-        replace({
-          url: "page/gt/resumo/index.page",
-          params: JSON.stringify(p),
-        })
-      );
+      aviso(e.message, () => replace({ url: "page/gt/resumo/index.page" }));
       return;
     }
 
     const treino = { nome: resultado.fichaNome };
-    const totalEx = resultado.cargas.length;
-    const duracao = resultado.duracaoMs;
+    const duracao = resultado.duracaoMs - (resultado.pausaMs || 0);
     const centroX = DEVICE_WIDTH / 2;
 
-    p = {
-      ...p,
+    const p = {
       feitas: resultado.seriesConcluidas,
       exs: resultado.exerciciosConcluidos,
     };
@@ -113,7 +90,7 @@ Page({
     hmUI.createWidget(hmUI.widget.TEXT, {
       x: px(60), y: px(62),
       w: DEVICE_WIDTH - px(120), h: px(30),
-      text: "TREINO CONCLUÍDO",
+      text: p.exs < totalEx ? "TREINO PARCIAL" : "TREINO CONCLUÍDO",
       text_size: px(18), color: LIMA,
       align_h: hmUI.align.CENTER_H,
       align_v: hmUI.align.CENTER_V,
@@ -140,7 +117,7 @@ Page({
     hmUI.createWidget(hmUI.widget.TEXT, {
       x: px(60), y: px(232),
       w: DEVICE_WIDTH - px(120), h: px(24),
-      text: "TEMPO TOTAL",
+      text: "TEMPO ATIVO",
       text_size: px(13), color: 0x888888,
       align_h: hmUI.align.CENTER_H,
       align_v: hmUI.align.CENTER_V,

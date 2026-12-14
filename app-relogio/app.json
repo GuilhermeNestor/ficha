@@ -5,8 +5,8 @@
     "appName": "Ficha de treino",
     "appType": "app",
     "version": {
-      "code": 1,
-      "name": "1.0.1"
+      "code": 2,
+      "name": "1.1.0"
     },
     "icon": "icon.png",
     "vender": "zepp",
@@ -15,7 +15,8 @@
   "permissions": [
     "data:os.device.info",
     "device:os.local_storage",
-    "device:os.accelerometer"
+    "device:os.accelerometer",
+    "device:os.alarm"
   ],
   "runtime": {
     "apiVersion": {
@@ -33,12 +34,18 @@
             "page/gt/home/index.page",
             "page/gt/exercicio/index.page",
             "page/gt/descanso/index.page",
+            "page/gt/lista/index.page",
             "page/gt/resumo/index.page",
             "page/gt/sincronizacao/index.page"
           ]
         },
         "app-side": {
           "path": "app-side/index"
+        },
+        "app-service": {
+          "services": [
+            "app-service/fim-descanso"
+          ]
         }
       },
       "platforms": [

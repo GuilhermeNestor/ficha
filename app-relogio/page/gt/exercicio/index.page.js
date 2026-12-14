@@ -1,15 +1,15 @@
+import { aoTocar } from '../toque.js';
 import * as hmUI from '@zos/ui';
 import { px } from '@zos/utils';
 import { replace } from '@zos/router';
 import { onDigitalCrown, offDigitalCrown, onKey, offKey,
-  KEY_HOME, KEY_EVENT_CLICK } from '@zos/interaction';
+  onGesture, offGesture, GESTURE_LEFT, GESTURE_RIGHT, KEY_HOME, KEY_EVENT_CLICK } from '@zos/interaction';
 import * as sensor from '@zos/sensor';
-import * as display from '@zos/display';
 import { DEVICE_WIDTH, DEVICE_HEIGHT } from '../layout.js';
-import { carregarFichas } from '../ficha.js';
+import { abrir as abrirTreino, ir } from '../fluxo.js';
+import { concluirSerie, pausar } from '../treino.js';
 import { ultimaCarga, salvarCarga } from '../cargas.js';
-import { carregarSessao, salvarSessao, prepararFinalizacao, limparSessao } from '../sessao.js';
-import { criarResultado } from '../resultados.js';
+import { salvarSessao } from '../sessao.js';
 import { criarMultiplos } from '../multi-detectores.js';
 import { vibrar } from '../vibracao.js';
 import { aviso } from '../aviso.js';
@@ -19,26 +19,14 @@ const LIMA = 0xb6ff00;
 const fmt = v => Number.isInteger(v) ? String(v) : v.toFixed(1);
 
 Page({
-  onInit(params) {
-    try { this.p = JSON.parse(params) || {}; }
-    catch (_) { this.p = {}; }
-  },
   build() {
-    let p = this.p, ficha, ex;
+    let p, ficha, ex;
     try {
-      const s = carregarSessao();
-      if (s && s.fase === 'finalizacao') {
-        replace({ url: 'page/gt/resumo/index.page', params: JSON.stringify(s) });
-        return;
-      }
-      if (s && s.fase === 'exercicio' && s.inicio === p.inicio &&
-          s.t === p.t && s.ex === p.ex && s.serie === p.serie) p = s;
-      ficha = carregarFichas()[p.t || 0];
-      ex = ficha.exercicios[p.ex || 0];
-      if (!ex) throw new Error('Exercício indisponível');
-      p = { ...p, t: p.t || 0, ex: p.ex || 0, serie: p.serie || 1,
-        inicio: p.inicio || Date.now(), feitas: p.feitas || 0, exs: p.exs || 0 };
-      p = salvarSessao({ ...p, fase: 'exercicio' });
+      const atual = abrirTreino('exercicio');
+      if (!atual) return;
+      p = atual.p;
+      ficha = atual.ficha;
+      ex = ficha.exercicios[p.ex];
     } catch (e) { aviso(e.message); return; }
 
     let carga, anterior;
@@ -72,8 +60,7 @@ Page({
         text_size:px(22),normal_color:verde?LIMA:0x202020,
         press_color:verde?0x8fc700:0x353535,color:verde?0:0xffffff,click_func,
       });
-    try { display.setPageBrightTime({brightTime:300000});
-      display.pauseDropWristScreenOff({duration:300000}); } catch (_) {}
+
     hmUI.createWidget(hmUI.widget.FILL_RECT, {
       x:0,y:0,w:DEVICE_WIDTH,h:DEVICE_HEIGHT,color:0,
     });
@@ -90,7 +77,7 @@ Page({
       });
     } else texto(130,90,220,26,`SÉRIE ${p.serie} DE ${ex.series}`,18,LIMA);
     const contador = texto(125,116,230,110,'00',96);
-    contador.addEventListener(hmUI.event.CLICK_UP,()=>{
+    aoTocar(contador,()=>{
       if(coleta && coleta.ativa()) return; // Coleta sem correções manuais no detector.
       contar(1);
     });
@@ -104,14 +91,15 @@ Page({
       const numero=texto(x+4,288,132,46,fmt(valor),fmt(valor).length>4?34:44);
       const unidade=texto(x+4,336,132,24,editar?'kg · EDITAR':'kg',16,editar?LIMA:0x999999);
       if(editar) [fundo,titulo,numero,unidade].forEach(w=>
-        w.addEventListener(hmUI.event.CLICK_UP,()=>abrir()));
+        aoTocar(w,()=>abrir()));
       return numero;
     };
     peso(90,'ANTERIOR',anterior,false);
     const cargaTxt=peso(250,'ATUAL',carga,true);
-    botao(120,376,240,54,'PULAR',()=>encaminhar(false,'coroa'));
+    botao(110,374,125,54,'LISTA',()=>navegar('lista'));
+    botao(245,374,125,54,'PAUSAR',()=>navegar('pausa'));
     // Corrige uma contagem a mais (movimento falso, toque duplo).
-    botao(24,140,84,70,'-1',()=>{
+    botao(40,140,78,70,'-1',()=>{
       if(bloqueado||editando||destruido||reps<1||(coleta&&coleta.bloqueia())) return;
       reps-=1; atualizar(); salvar();
     });
@@ -195,45 +183,31 @@ Page({
     const salvar=()=>{
       try { p=salvarSessao({...p,fase:'exercicio',carga,reps,modelosMovimento:guardarModelo()}); return true; }
       catch(e){bloqueado=true; aviso(e.message,()=>{
-        if(salvar()) {bloqueado=false; replace({url:'page/gt/exercicio/index.page',params:JSON.stringify(p)});}
+        if(salvar()) {bloqueado=false; replace({url:'page/gt/exercicio/index.page'});}
       }); return false;}
     };
-    const encaminhar=(concluiu,motivo)=>{
-      if(bloqueado || editando || destruido) return;
-      if(coleta && coleta.finalizar(()=>encaminhar(concluiu,motivo))) return;
-      // Série sem nenhuma repetição não é série concluída: conta como pulada.
-      if(concluiu && reps<1) concluiu=false;
-      bloqueado=true;
-      const historico=[...(p.seriesRealizadas||[])];
-      if(concluiu) historico.push({exercicioId:ex.id,exercicioNome:ex.nome,
-        serie:p.serie,meta:ex.reps,repeticoes:reps,carga,fim:Date.now(),motivo});
-      const ultima=p.serie>=ex.series;
-      const proxima={...p,carga,reps:0,seriesRealizadas:historico,modelosMovimento:guardarModelo(),
-        feitas:p.feitas+(concluiu?1:0),exs:p.exs+(concluiu&&ultima?1:0)};
-      let destino, dados;
-      if(concluiu && !ultima){
-        destino='descanso';
-        dados={...proxima,fase:'descanso',serie:p.serie+1,
-          descanso:ex.descanso,fimAbs:Date.now()+ex.descanso*1000};
-      } else if(p.ex<ficha.exercicios.length-1){
-        destino='exercicio';
-        dados={...proxima,fase:'exercicio',ex:p.ex+1,serie:1};
-        delete dados.carga; delete dados.fimAbs; delete dados.descanso;
-      } else {
-        destino='resumo'; dados={...proxima,fim:Date.now()};
+    const navegar = (acao, motivo) => {
+      if (bloqueado || editando || destruido) return;
+      if (coleta && coleta.finalizar(() => navegar(acao, motivo))) return;
+      if (acao === 'serie' && !reps) {
+        ultimoTextoStatus = 'REGISTRE REPS OU USE LISTA';
+        sub.setProperty(hmUI.prop.TEXT, ultimoTextoStatus);
+        return;
       }
-      const executar=()=>{
+      bloqueado = true;
+      const agora = Date.now();
+      const atual = { ...p, carga, reps, modelosMovimento: guardarModelo() };
+      const executar = () => {
         try {
-          if(concluiu) salvarCarga(ficha,ex,carga);
-          if(destino==='resumo' && !(dados.seriesRealizadas||[]).length){
-            // Pulou tudo: não existe treino para salvar nem enviar.
-            limparSessao(); replace({url:'page/gt/home/index.page'}); return;
+          if (acao === 'serie') {
+            const dados = concluirSerie(atual, ficha, motivo, agora);
+            salvarCarga(ficha, ex, carga);
+            ir(dados, ficha);
+            vibrar('serie');
+          } else {
+            ir(acao === 'pausa' ? pausar(atual, agora) : atual, ficha, acao === 'home' ? 'home' : 'lista');
           }
-          if(destino==='resumo') dados=prepararFinalizacao(dados,criarResultado(dados,ficha));
-          else dados=salvarSessao(dados);
-          vibrar('serie');
-          replace({url:`page/gt/${destino}/index.page`,params:JSON.stringify(dados)});
-        } catch(e){aviso(e.message,executar);}
+        } catch (e) { aviso(e.message, executar); }
       };
       executar();
     };
@@ -243,7 +217,7 @@ Page({
       reps += quantidade;
       atualizar();
       // Grava a sessão só a cada 5 reps (e na meta): salvar toda hora trava o sensor por ~0,3 s.
-      if ((Math.floor(antes / 5) !== Math.floor(reps / 5) || reps >= ex.reps) && !salvar()) return;
+      if ((Math.floor(antes / 5) !== Math.floor(reps / 5) || (antes < ex.reps && reps >= ex.reps)) && !salvar()) return;
       if (antes < ex.reps && reps >= ex.reps) {
         if(coleta)coleta.evento('vibracao_meta');
         multi.pausaVibracao(Date.now());
@@ -251,7 +225,32 @@ Page({
       }
     };
     atualizar();
-    if(!salvar()) return;
+    if (p.carga === undefined && !salvar()) return;
+    // Salva as últimas 1–4 reps mesmo que a tela apague antes do checkpoint.
+    const checkpoint = () => {
+      if (!bloqueado && !destruido && (p.reps !== reps || p.carga !== carga)) {
+        salvar();
+      }
+    };
+    const mudouTela = () => {
+      if (bloqueado || destruido) return;
+      checkpoint();
+      // Não interpretar a lacuna do sensor como uma repetição ou fim de série.
+      if (ultimaLeitura != null && Date.now() - ultimaLeitura > 1000) {
+        multi.suspender(Date.now());
+        ultimaLeitura = null;
+      }
+    };
+    try {
+      this.tela = new sensor.Screen();
+      this.tela.onChange(mudouTela);
+    } catch (_) {}
+    onGesture({callback: gesto => {
+      if (gesto !== GESTURE_LEFT && gesto !== GESTURE_RIGHT) return false;
+      if (editando) fechar();
+      else navegar(gesto === GESTURE_LEFT ? 'lista' : 'home');
+      return true;
+    }});
     try {
       const acc=new sensor.Accelerometer(); this.acc=acc;
       try {acc.setFreqMode(sensor.FREQ_MODE_NORMAL);} catch(_){}
@@ -260,6 +259,7 @@ Page({
         const agora=Date.now();
         // No máximo 25 leituras processadas por segundo; o tempo real é preservado.
         if(ultimaLeitura !== null && agora - ultimaLeitura < 40) return;
+        if (ultimaLeitura != null && agora - ultimaLeitura > 1000) multi.suspender(agora);
         ultimaLeitura = agora;
         const a=acc.getCurrent();
         if(!a || ![a.x,a.y,a.z].every(Number.isFinite)) return;
@@ -272,7 +272,7 @@ Page({
           atualizarStatus();
         }
         if (!bloqueado && reps > 0 && !(coleta && coleta.ativa()) && estado.fimSerie)
-          encaminhar(true, 'pausa');
+          navegar('serie', 'pausa');
       });
       acc.start();
     } catch(e){ sub.setProperty(hmUI.prop.TEXT,'TOQUE PARA CONTAR · COROA ENCERRA'); }
@@ -286,19 +286,22 @@ Page({
     onKey({callback:(key,event)=>{
       if(key!==teclaCoroa || event!==KEY_EVENT_CLICK) return false;
       if(coleta && coleta.clique()) return true;
-      if(!bloqueado){if(editando) fechar(); else encaminhar(true,'coroa');}
+      if(!bloqueado){if(editando) fechar(); else navegar('serie','coroa');}
       return true;
     }});
     coleta=criarColeta({ficha,ex,serie:p.serie,sessaoId:p.id,
       carga:()=>carga,reps:()=>reps,modelo:()=>det.exportarModelo(),
       extras:()=>({nomes:multi.nomes,cpu:multi.cpu()}),
       podeIniciar:()=>!editando&&!bloqueado,
-      aoTerminar:()=>encaminhar(true,'coroa'),
+      aoTerminar:()=>navegar('serie','coroa'),
       iniciar:()=>{ultimaLeitura=null;multi.suspender(Date.now());},
       aoGabarito:()=>{try { if(this.acc) this.acc.stop(); } catch(_){}},
     });
     this.limpar=()=>{
+      checkpoint();
       destruido=true;
+      try { if (this.tela) this.tela.offChange(mudouTela); } catch (_) {}
+      offGesture();
       if(coleta)coleta.destruir();
       if(timerRoda!==null) clearInterval(timerRoda);
       offKey(); offDigitalCrown();

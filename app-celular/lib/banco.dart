@@ -1744,10 +1744,14 @@ class Banco {
       limit: limite,
     );
 
+    // O JSON do protocolo v1 mantém a duração bruta para confirmar reenvios.
+    // Histórico, totais e Personal usam uma cópia com o tempo ativo.
     return linhas.map((linha) {
-      return Json.from(
-        jsonDecode(linha['conteudo'] as String) as Map,
-      );
+      final r = Json.from(jsonDecode(linha['conteudo'] as String) as Map);
+      if (r['pausaMs'] != null) {
+        r['duracaoMs'] = (r['duracaoMs'] as int) - (r['pausaMs'] as int);
+      }
+      return r;
     }).toList();
   }
 
@@ -1772,6 +1776,14 @@ class Banco {
           ),
         );
 
+        // O cliente antigo descartava o campo opcional. Se o ACK se perdeu
+        // durante a atualização, complete somente a pausa do mesmo treino.
+        if (!anterior.containsKey('pausaMs') && resultado.containsKey('pausaMs') &&
+            jsonEncode({...anterior, 'pausaMs': resultado['pausaMs']}) == conteudo) {
+          await tx.update('resultados', {'conteudo': conteudo},
+              where: 'id = ?', whereArgs: [resultado['id']]);
+          return;
+        }
         if (jsonEncode(anterior) != conteudo) {
           throw Exception(
             'Mesmo ID recebido com outro conteúdo. Nada alterado.',
@@ -1827,7 +1839,8 @@ class Banco {
     final fim = inteiro(r['fim'], 'fim');
     final duracao = inteiro(r['duracaoMs'], 'duração');
 
-    if (fim < inicio || duracao != fim - inicio) {
+    final pausa = inteiro(r['pausaMs'] ?? 0, 'pausa');
+    if (fim < inicio || duracao != fim - inicio || pausa > duracao) {
       throw Exception('Horários do resultado são inconsistentes.');
     }
 
@@ -1943,6 +1956,7 @@ class Banco {
       ),
       'cargas': cargas,
       'estado': 'sincronizado',
+      if (pausa > 0) 'pausaMs': pausa,
     };
   }
 

@@ -1,15 +1,15 @@
 import * as hmUI from "@zos/ui";
 import { px } from "@zos/utils";
-import { push, replace } from "@zos/router";
+import { replace } from "@zos/router";
 import { onDigitalCrown, offDigitalCrown } from "@zos/interaction";
 import { DEVICE_WIDTH, DEVICE_HEIGHT } from "../layout.js";
 import {
   carregarSessao,
-  limparSessao,
   salvarSessao,
 } from "../sessao.js";
 import { carregarFichas } from "../ficha.js";
 import { podeIniciarTreino } from "../resultados.js";
+import { pagina, descartar as apagar, reabrirAoAcordar } from "../fluxo.js";
 import { aviso } from "../aviso.js";
 
 const LIMA = 0xb6ff00;
@@ -28,16 +28,14 @@ function cinza(g) {
 
 Page({
   build() {
+    reabrirAoAcordar(false);
     let fichas, treinos, sessao;
 
     try {
       sessao = carregarSessao();
 
       if (sessao && sessao.fase === "finalizacao") {
-        replace({
-          url: "page/gt/resumo/index.page",
-          params: JSON.stringify(sessao),
-        });
+        replace({ url: "page/gt/resumo/index.page" });
         return;
       }
 
@@ -74,6 +72,7 @@ Page({
     let timer = null;
     let botao = null;
     let descartar = null;
+    let confirmar = null;
 
     const centroX = DEVICE_WIDTH / 2;
     const centroY = px(210);
@@ -87,7 +86,7 @@ Page({
       sessao && !emAndamento()
         ? "TREINO EM ANDAMENTO EM OUTRA FICHA"
         : emAndamento()
-        ? `EM ANDAMENTO · ${fichas[sessao.t].exercicios[sessao.ex].nome}`
+        ? `${sessao.pausadaEm != null ? "PAUSADO" : "EM ANDAMENTO"} · ${fichas[sessao.t].exercicios[sessao.ex].nome}`
         : treinos[sel].info;
 
     hmUI.createWidget(hmUI.widget.FILL_RECT, {
@@ -264,7 +263,15 @@ Page({
         text: "DESCARTAR", text_size: px(20), color: 0x888888,
         click_func: () => {
           try {
-            limparSessao();
+            if (confirmar === null) {
+              descartar.setProperty(hmUI.prop.MORE, { text: "CONFIRMA?" });
+              confirmar = setTimeout(() => {
+                confirmar = null;
+                descartar.setProperty(hmUI.prop.MORE, { text: "DESCARTAR" });
+              }, 3000);
+              return;
+            }
+            apagar(sessao);
           } catch (e) {
             aviso(e.message);
             return;
@@ -305,7 +312,7 @@ Page({
 
             const inicio = Date.now();
 
-            const nova = salvarSessao({
+            salvarSessao({
               fase: "exercicio",
               id: `treino_${inicio}_${Math.random()
                 .toString(36)
@@ -319,10 +326,7 @@ Page({
               exs: 0,
             });
 
-            push({
-              url: "page/gt/exercicio/index.page",
-              params: JSON.stringify(nova),
-            });
+            replace({ url: "page/gt/exercicio/index.page" });
           } catch (e) {
             aviso(e.message);
           }
@@ -330,17 +334,12 @@ Page({
           return;
         }
 
-        push({
-          url:
-            sessao.fase === "descanso"
-              ? "page/gt/descanso/index.page"
-              : "page/gt/exercicio/index.page",
-          params: JSON.stringify(sessao),
-        });
+        replace({ url: "page/gt/" + pagina(sessao) + "/index.page" });
       },
     });
 
     this.limpar = () => {
+      if (confirmar !== null) clearTimeout(confirmar);
       if (timer) clearInterval(timer);
       offDigitalCrown();
     };

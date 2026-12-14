@@ -135,7 +135,7 @@ Page(BasePage({
         paginas.push(
           `${r.fichaNome}\n` +
           `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}` +
-          ` · ${Math.round(r.duracaoMs / 60000)} min\n` +
+          ` · ${Math.round((r.duracaoMs - (r.pausaMs || 0)) / 60000)} min\n` +
           `${r.seriesConcluidas} séries · ` +
           `${r.exerciciosConcluidos} exercícios\n` +
           `${r.estado}\n` +
