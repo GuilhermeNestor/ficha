@@ -1,0 +1,56 @@
+# Hermes Agent do FP (SEGURANCA.md §3.9). Defesa independente da config do Hermes: mesmo que alguma
+# ferramenta de execução escape do config.yaml, o processo não lê /opt/fp nem /etc/fp/api.conf,
+# não ganha privilégios e não alcança o IMDS. Só a plataforma api_server, em 127.0.0.1:8642.
+[Unit]
+Description=FP - Hermes Agent (somente API local)
+After=network-online.target fp.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fp-hermes
+Group=fp-hermes
+WorkingDirectory=/var/lib/fp-hermes
+Environment=HOME=/var/lib/fp-hermes
+Environment=PATH=/var/lib/fp-hermes/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/fp/hermes.conf
+EnvironmentFile=/etc/fp/openrouter.conf
+ExecStart=/var/lib/fp-hermes/.local/bin/hermes gateway run
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fp-hermes
+InaccessiblePaths=/opt/fp /etc/fp/api.conf -/var/backups/fp
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RemoveIPC=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# Chamada bloqueada devolve EPERM em vez de matar o processo (Node tenta setrlimit no início).
+SystemCallErrorNumber=EPERM
+IPAddressDeny=169.254.169.254 fd00:ec2::254
+# Limites de recursos (uso pessoal)
+MemoryMax=1500M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

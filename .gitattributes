@@ -1,0 +1,9 @@
+# Scripts e units vão para Linux: sempre LF.
+*.sh text eol=lf
+*.service text eol=lf
+*.timer text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.hujson text eol=lf
+deploy/** text eol=lf
+servidor/deploy/** text eol=lf

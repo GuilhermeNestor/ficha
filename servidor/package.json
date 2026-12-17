@@ -1,0 +1,12 @@
+{
+  "name": "personal-ia-servidor",
+  "version": "1.0.0",
+  "description": "API do Personal IA: app Flutter -> esta API -> Hermes",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test test/*.test.js"
+  }
+}

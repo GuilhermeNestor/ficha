@@ -1,0 +1,13 @@
+# O FP não grava arquivos de log (vai tudo ao journald). O Hermes grava em ~/.hermes/logs:
+# esses arquivos podem conter trechos de conversa (dado de saúde) -> retenção curta.
+/var/lib/fp-hermes/.hermes/logs/*.log {
+    daily
+    rotate 14
+    missingok
+    notifempty
+    compress
+    delaycompress
+    copytruncate
+    create 0600 fp-hermes fp-hermes
+    su fp-hermes fp-hermes
+}
