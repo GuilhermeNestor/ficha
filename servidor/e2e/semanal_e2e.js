@@ -6,6 +6,8 @@ import { createServer } from 'node:http';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer as criarSrv } from 'node:net';
 import assert from 'node:assert/strict';
 import { responderMock } from '../src/mock.js';
 import { historicoExemplo } from '../deploy/historico-exemplo.js';
@@ -33,11 +35,21 @@ const modelo = createServer((req, res) => {
 await new Promise((r) => modelo.listen(0, '127.0.0.1', r));
 
 const dir = mkdtempSync(join(tmpdir(), 'e2e-'));
-const porta = 20000 + Math.floor(Math.random() * 20000);
+// Portas livres pedidas ao sistema (sem sorteio que possa colidir).
+const portaLivre = () => new Promise((ok, falha) => {
+  const t = criarSrv(); t.once('error', falha);
+  t.listen(0, '127.0.0.1', () => { const p = t.address().port; t.close(() => ok(p)); });
+});
+const porta = await portaLivre();
+const portaInterna = await portaLivre();
+// fileURLToPath: new URL(...).pathname devolve "/C:/..." no Windows e quebra o spawn.
+const raiz = fileURLToPath(new URL('..', import.meta.url));
 const proc = spawn(process.execPath, ['src/index.js'], {
-  cwd: new URL('..', import.meta.url).pathname,
+  cwd: raiz,
   env: {
-    PATH: process.env.PATH, HOST: '127.0.0.1', PORT: String(porta),
+    // SystemRoot/TEMP: o Node no Windows precisa deles (crypto, rede); no Linux são ignorados.
+    PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP, TMP: process.env.TMP,
+    HOST: '127.0.0.1', PORT: String(porta), PORT_INTERNA: String(portaInterna),
     API_TOKENS: `teste:${TOKEN}`, HERMES_MODO: 'openai',
     HERMES_URL: `http://127.0.0.1:${modelo.address().port}/v1/chat/completions`, HERMES_MODEL: 'falso',
     AGENDA_SEGREDO: SEGREDO, AGENDA_ATIVA: '0',
@@ -45,14 +57,15 @@ const proc = spawn(process.execPath, ['src/index.js'], {
   },
   stdio: ['ignore', 'ignore', 'inherit'],
 });
-const base = `http://127.0.0.1:${porta}`;
+const base = `http://127.0.0.1:${porta}`; // socket pública (rotas do app)
+const baseInterna = `http://127.0.0.1:${portaInterna}`; // /saude e /interno/*
 for (let i = 0; i < 50; i++) {
-  try { if ((await fetch(`${base}/saude`)).ok) break; } catch { /* aguardando */ }
+  try { if ((await fetch(`${baseInterna}/saude`)).ok) break; } catch { /* aguardando */ }
   await new Promise((r) => setTimeout(r, 100));
 }
 
 const H = { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' };
-const interno = (corpo) => fetch(`${base}/interno/agendar?esperar=1`, {
+const interno = (corpo) => fetch(`${baseInterna}/interno/agendar?esperar=1`, {
   method: 'POST', headers: { 'X-Agenda-Segredo': SEGREDO, 'Content-Type': 'application/json' }, body: JSON.stringify(corpo),
 }).then((r) => r.json());
 
@@ -78,7 +91,9 @@ try {
   if (saida) writeFileSync(saida, JSON.stringify(caixa.itens[0]));
   console.log('e2e ok: 1 chamada ao modelo (falso), 1 item na caixa, 3400 tokens contados');
 } finally {
-  proc.kill('SIGTERM');
+  const saiu = new Promise((r) => proc.once('exit', r));
+  proc.kill(); // SIGTERM no Linux; no Windows encerra o processo
+  await Promise.race([saiu, new Promise((r) => setTimeout(r, 5000))]); // o SQLite precisa soltar o arquivo antes da limpeza
   modelo.close();
-  rmSync(dir, { recursive: true, force: true });
+  try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch { /* temporário do sistema */ }
 }

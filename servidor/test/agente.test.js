@@ -35,16 +35,17 @@ async function subir({ env = {}, agora, hermes, notificar = async () => true, fe
     config, hermes: hermes ?? criarHermes(config), log: criarLog((l) => linhas.push(l)),
     ...(agora ? { agora } : {}), notificar,
   });
-  await new Promise((r) => app.listen(0, '127.0.0.1', r));
-  const porta = app.address().port;
-  const base = `http://127.0.0.1:${porta}`;
+  const portas = await app.escutar();
+  const porta = portas.interna; // /mcp vive na socket interna
+  const base = `http://127.0.0.1:${portas.publica}`;
+  const baseInterna = `http://127.0.0.1:${portas.interna}`;
   const req = (metodo, caminho, corpo, headers = H) => fetch(`${base}${caminho}`, {
     method: metodo, headers, ...(corpo !== undefined ? { body: JSON.stringify(corpo) } : {}),
   });
   const enviar = async (ls = lotes()) => { let r; for (const l of ls) r = await req('PUT', '/historico', l); return r; };
   return {
-    app, porta, base, req, enviar, linhas,
-    mcp: (corpo, token = TOKEN_AGENTE, extra = {}) => fetch(`${base}/mcp`, {
+    app, porta, base, baseInterna, req, enviar, linhas,
+    mcp: (corpo, token = TOKEN_AGENTE, extra = {}) => fetch(`${baseInterna}/mcp`, {
       method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...extra }, body: JSON.stringify(corpo),
     }),
     fechar: () => new Promise((r) => { app.close(r); app.closeAllConnections(); }),
@@ -171,7 +172,11 @@ test('sync: sugestões e decisões chegam; o ciclo só passa a "treinou" com tre
 
   // ignorada / inválida
   assert.equal((await put({ ...sug, id: 'av1:s2', estado: 'ignorada', decididoEm: WED })).status, 200);
-  assert.equal((await put({ ...sug, id: 'av1:s3', estado: 'inventado' })).status, 422);
+  // registro inválido: só ele é rejeitado (com o motivo); não entra nos confirmados
+  const rj = await (await put({ ...sug, id: 'av1:s3', estado: 'inventado' })).json();
+  assert.deepEqual(rj.confirmados.sugestoes, []);
+  assert.equal(rj.rejeitados.sugestoes[0].id, 'av1:s3');
+  assert.match(rj.rejeitados.sugestoes[0].motivo, /estado/);
   await s.fechar();
 });
 
@@ -191,14 +196,16 @@ test('MCP: autenticação própria, só POST, sem origem de navegador, protocolo
   assert.equal((await s.mcp(init, 'token-errado-com-mais-de-24-caracteres')).status, 401);
   assert.equal((await s.mcp(init, TOKEN)).status, 401, 'o token do app não abre o /mcp');
   assert.equal((await s.mcp(init, TOKEN_AGENTE, { Origin: 'http://evil.example' })).status, 403);
-  assert.equal((await fetch(`${s.base}/mcp`, { headers: { Authorization: `Bearer ${TOKEN_AGENTE}` } })).status, 405);
+  assert.equal((await fetch(`${s.baseInterna}/mcp`, { headers: { Authorization: `Bearer ${TOKEN_AGENTE}` } })).status, 405);
   const j = await (await s.mcp(init)).json();
   assert.equal(j.result.protocolVersion, '2025-03-26');
   assert.ok(j.result.capabilities.tools);
   assert.equal((await s.mcp({ jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
   const lista = await (await s.mcp({ jsonrpc: '2.0', id: 2, method: 'tools/list' })).json();
   assert.deepEqual(lista.result.tools.map((t) => t.name),
-    ['resumo_do_periodo', 'historico_do_exercicio', 'historico_de_medidas', 'consultar_recomendacoes']);
+    ['resumo_do_periodo', 'historico_do_exercicio', 'historico_de_medidas', 'consultar_recomendacoes',
+      'desempenho_do_exercicio', 'fichas_e_versoes', 'volume_por_musculo', 'resumos_semanais_e_ciclos',
+      'resultado_das_recomendacoes', 'consultar_memoria', 'consultar_restricoes']);
   assert.ok(lista.result.tools.every((t) => t.inputSchema.type === 'object'));
   const desconhecido = await (await s.mcp({ jsonrpc: '2.0', id: 3, method: 'foo/bar' })).json();
   assert.equal(desconhecido.error.code, -32601);
@@ -332,7 +339,8 @@ async function subirComAgente({ env = {}, agora, aoRevisar, hermes } = {}) {
   const reserva = http.createServer(); await new Promise((r) => reserva.listen(0, '127.0.0.1', r));
   const portaServidor = reserva.address().port; await new Promise((r) => reserva.close(r));
   const portaAgente = await (async () => { const t = http.createServer(); await new Promise((r) => t.listen(0, '127.0.0.1', r)); const p = t.address().port; await new Promise((r) => t.close(r)); return p; })();
-  const ag = await agenteFalsoEm(portaAgente, portaServidor, { aoRevisar });
+  const portaInterna = await (async () => { const t = http.createServer(); await new Promise((r) => t.listen(0, '127.0.0.1', r)); const p = t.address().port; await new Promise((r) => t.close(r)); return p; })();
+  const ag = await agenteFalsoEm(portaAgente, portaInterna, { aoRevisar });
   const config = lerConfig({
     ARQUIVO_USO: '', ARQUIVO_SNAPSHOTS: '', ARQUIVO_CAIXA: '', ARQUIVO_HISTORICO: '', FUSO_HORAS: '0', AGENDA_ATIVA: '0',
     API_TOKENS: `teste:${TOKEN}`, AGENTE_TOKENS: `teste:${TOKEN_AGENTE}`,
@@ -342,7 +350,7 @@ async function subirComAgente({ env = {}, agora, aoRevisar, hermes } = {}) {
   const app = criarApp({
     config, hermes: hermes ?? criarHermes(config), log: criarLog((l) => linhas.push(l)), ...(agora ? { agora } : {}), notificar: async () => true,
   });
-  await new Promise((r) => app.listen(portaServidor, '127.0.0.1', r));
+  await app.escutar({ porta: portaServidor, portaInterna });
   const base = `http://127.0.0.1:${portaServidor}`;
   const req = (metodo, caminho, corpo) => fetch(`${base}${caminho}`, { method: metodo, headers: H, ...(corpo !== undefined ? { body: JSON.stringify(corpo) } : {}) });
   const s = {

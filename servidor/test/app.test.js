@@ -76,8 +76,8 @@ async function subir({ hermes, cfg = {}, linhas = [], env = {}, agora, notificar
     ...(agora ? { agora } : {}),
     ...(notificar ? { notificar } : {}),
   });
-  await new Promise((r) => app.listen(0, '127.0.0.1', r));
-  const porta = app.address().port;
+  const portas = await app.escutar();
+  const porta = portas.publica; const portaInterna = portas.interna;
   const chamar = async (pedido, { token = TOKEN, chave, tipo = 'application/json', corpo } = {}) => {
     const resp = await fetch(`http://127.0.0.1:${porta}/avaliar`, {
       method: 'POST',
@@ -92,12 +92,12 @@ async function subir({ hermes, cfg = {}, linhas = [], env = {}, agora, notificar
     try { json = await resp.json(); } catch { /* sem corpo */ }
     return { status: resp.status, json, headers: resp.headers };
   };
-  return { app, porta, chamar, fechar: () => new Promise((r) => { app.close(r); app.closeAllConnections(); }) };
+  return { app, porta, portaInterna, chamar, fechar: () => new Promise((r) => { app.close(r); app.closeAllConnections(); }) };
 }
 
 test('saúde responde sem token', async () => {
   const s = await subir();
-  const r = await fetch(`http://127.0.0.1:${s.porta}/saude`);
+  const r = await fetch(`http://127.0.0.1:${s.portaInterna}/saude`);
   assert.equal(r.status, 200);
   await s.fechar();
 });
@@ -614,8 +614,14 @@ test('histórico: exige token, formato válido e barra dado privado', async () =
   assert.equal((await putHistorico(s, comObs)).status, 422);
   const versaoErrada = base(); versaoErrada.versao = 2;
   assert.equal((await putHistorico(s, versaoErrada)).status, 422);
-  const idRuim = base(); idRuim.sessoes[0].id = '../x';
-  assert.equal((await putHistorico(s, idRuim)).status, 422);
+  // id inválido: só aquele registro é rejeitado, com o motivo, e não entra nos confirmados
+  const idRuim = { versao: 1, sessoes: [{ ...base().sessoes[0], id: '../x' }] };
+  const rr = await putHistorico(s, idRuim);
+  assert.equal(rr.status, 200);
+  const rj = await rr.json();
+  assert.deepEqual(rj.confirmados.sessoes, []);
+  assert.equal(rj.rejeitados.sessoes.length, 1);
+  assert.match(rj.rejeitados.sessoes[0].motivo, /id/);
   assert.equal(s.app.historico.contar('teste').sessoes, 0, 'nada inválido foi gravado');
   const ok = await putHistorico(s, lotesFx()[0]);
   assert.equal(ok.status, 200);
@@ -687,7 +693,7 @@ test('app fechado: o agendador gera o relatório sozinho, uma vez, depois do hor
   await auto.verificar(); // ninguém abriu o app nem chamou /avaliar
   assert.equal(h.estado.chamadas, 1);
   assert.equal(avisos.length, 1);
-  assert.match(avisos[0], /Dados até o treino de 2026-11-25/);
+  assert.equal(avisos[0], 'Sua avaliação semanal está pronta no app.', 'aviso genérico (S-12): sem resumo, número ou exercício');
   const { itens } = await fetch(`http://127.0.0.1:${s.porta}/caixa`, { headers: autenticado() }).then((r) => r.json());
   assert.equal(itens.length, 1);
   assert.equal(itens[0].tipo, 'semanal');
@@ -719,7 +725,7 @@ test('agendamento repetido nunca duplica: sequencial, simultâneo e via /interno
   await auto.agendar('teste');
   await auto.verificar();
   const interno = (corpo = {}, esperar = true) => fetch(
-    `http://127.0.0.1:${s.porta}/interno/agendar${esperar ? '?esperar=1' : ''}`,
+    `http://127.0.0.1:${s.portaInterna}/interno/agendar${esperar ? '?esperar=1' : ''}`,
     { method: 'POST', headers: { 'X-Agenda-Segredo': 'segredo-interno-de-teste-1234', 'Content-Type': 'application/json' }, body: JSON.stringify(corpo) },
   );
   const r1 = await interno();
@@ -888,18 +894,18 @@ test('relatório semanal respeita o limite de tokens e avisa', { timeout: 8000 }
   assert.equal(r.estado, 'falhou');
   assert.equal(r.motivo, 'limite_de_tokens');
   assert.equal(chamadas, 1, 'o relatório não chamou o modelo');
-  assert.match(avisos[0], /limite de tokens/);
+  assert.ok(avisos[0] && !/\d/.test(avisos[0]), 'aviso genérico, sem números');
   await s.fechar();
 });
 
-test('/interno: sem segredo configurado ou errado responde 404', async () => {
+test('/interno: sem segredo configurado ou errado responde 401 (e só existe na socket interna)', async () => {
   const s = await subir({ notificar: async () => true });
-  const r = await fetch(`http://127.0.0.1:${s.porta}/interno/estado`, { headers: { 'X-Agenda-Segredo': 'x' } });
-  assert.equal(r.status, 404);
+  const r = await fetch(`http://127.0.0.1:${s.portaInterna}/interno/estado`, { headers: { 'X-Agenda-Segredo': 'x' } });
+  assert.equal(r.status, 401);
   await s.fechar();
   const s2 = await subir({ notificar: async () => true, env: { AGENDA_SEGREDO: 'segredo-interno-de-teste-1234' } });
-  assert.equal((await fetch(`http://127.0.0.1:${s2.porta}/interno/estado`, { headers: { 'X-Agenda-Segredo': 'errado' } })).status, 404);
-  const ok = await fetch(`http://127.0.0.1:${s2.porta}/interno/estado`, { headers: { 'X-Agenda-Segredo': 'segredo-interno-de-teste-1234' } });
+  assert.equal((await fetch(`http://127.0.0.1:${s2.portaInterna}/interno/estado`, { headers: { 'X-Agenda-Segredo': 'errado' } })).status, 401);
+  const ok = await fetch(`http://127.0.0.1:${s2.portaInterna}/interno/estado`, { headers: { 'X-Agenda-Segredo': 'segredo-interno-de-teste-1234' } });
   assert.equal(ok.status, 200);
   await s2.fechar();
 });

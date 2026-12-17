@@ -10,7 +10,8 @@ Atualize este arquivo ao fim de cada etapa. Outra sessão deve conseguir continu
 |---|---|---|
 | 1 Análise, versionamento, plano | coordenador | concluída |
 | 2 Requisitos e contratos de segurança | fp-security | concluída (SEGURANCA.md; aguarda revisão do coordenador) |
-| 3 Banco, sincronização, Flutter, Hermes | fp-developer | pendente |
+| 3a Servidor: rotas, sync, memória do Hermes | fp-developer | concluída (npm test 93/93; Flutter = 3b pendente) |
+| 3b Flutter (contratos da 3a, Credenciais, chat, backup) | fp-developer | pendente |
 | 4 Componentes críticos de segurança | fp-security | pendente |
 | 5 Integração e testes funcionais | fp-developer | pendente |
 | 6 Auditoria de segurança | fp-security | pendente |
@@ -43,6 +44,21 @@ Atualize este arquivo ao fim de cada etapa. Outra sessão deve conseguir continu
 - **Relógio** (`app-relogio/`): Zepp OS, `npm test` 50 testes. Não alterar lista/pausa.
 - Testes executados na Fase 1: servidor `npm test` **69/69**. `e2e/semanal_e2e.js` falhou
   no Windows (spawn de `process.execPath` aponta para node inexistente) — investigar.
+
+## Fase 3a — servidor (concluída; não commitada)
+
+**Arquivos novos:** `src/rotas.js` (tabela de rotas), `src/ambiente.js` (HERMES_MODO obrigatório, FUSO_IANA, PORT_INTERNA), `src/fuso.js` (fuso IANA),
+`src/memoria.js` (recomendações, resumos, fatos), `test/fase3.test.js` (24 testes), `test/fixtures/perfil-ficticio/gerar.js` (6 meses, seed fixa).
+**Alterados:** app.js (2 sockets 8080/8081, `autenticar(req,tipos)` injetável, `/status`, paginação do chat), agente.js (fila por usuário, 4 globais, teto 1 MiB, quarentena 30 s,
+`estado()`), automatico.js/notificar.js (agenda por fuso IANA, aviso genérico, aguarda treino declarado), historico.js (migração v2 por `user_version`, conflitos, confirmação por
+registro, marcadores, consentimentos, config versionada), consultas.js (11 ferramentas de esquema estrito), validar.js (3 ações, fatos por sessão, chaves de aplicação recusadas),
+prompt.js (PROMPT_PERSONAL), hermes.js (sem simulador fora do modo demo), index.js, e2e/semanal_e2e.js (Windows e Linux).
+**Decisões:** erro em UM registro rejeita só ele (200 + `rejeitados` com motivo); ficha com mesma revisão e conteúdo diferente = conflito (não confirmada, não sobrescrita; o app
+decide com `resolverConflitos`); `medidasAutorizadas:true` legado não desfaz revogação feita pelos consentimentos; deload = volume baixo com frequência normal (volume baixo por falta é
+`semanaComFalta`); `/interno/*` sem segredo válido agora dá 401 (antes 404), como na tabela §3.3; simulador só com `HERMES_MODO=demo` (resposta `simulada:true`).
+**Interfaces para a Fase 4 (não implementadas aqui):** `criarApp({autenticar})` (hoje `autenticarPadrao` por token do config); `mcp.iniciarExecucao({execucao,usuario,ate})` (agente.js usa se existir,
+senão `iniciarCaptura`); limites de taxa/falhas de login da tabela §3.3 não aplicados (auth.js); `mcp.js` ainda não limita 20 chamadas/execução; `tools/list` tem 11 ferramentas (SEGURANCA §3.10 dizia 4: atualizar).
+**Testes reais (Windows):** `npm test` 93/93 (14 agente + 55 app + 24 fase3); `node e2e/semanal_e2e.js` ok. Nenhuma chamada paga; Linux não executado.
 
 ## Decisões técnicas
 
