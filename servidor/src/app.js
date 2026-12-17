@@ -4,8 +4,7 @@
 // Autenticação: função injetada `autenticar(req, tipos)` -> { tipo, usuario, tokenId } | null
 // (a implementação padrão abaixo é a temporária, por token/segredo do config; auth.js, da Fase 4, a substitui).
 import http from 'node:http';
-import { createHash, timingSafeEqual, randomUUID } from 'node:crypto';
-import { sha256 } from './config.js';
+import { createHash, randomUUID } from 'node:crypto';
 import { validarPedido, Invalido } from './validar.js';
 import { ErroProvedor } from './hermes.js';
 import { criarAutomatico } from './automatico.js';
@@ -14,6 +13,7 @@ import { criarNotificador } from './notificar.js';
 import { criarConsultas } from './consultas.js';
 import { criarMcp } from './mcp.js';
 import { criarAgente, MAX_TEXTO_CHAT } from './agente.js';
+import { criarAutenticador } from './auth.js';
 import { criarUso, estimarTokens, verificarOrcamento, custo } from './uso.js';
 import { resolverRota, ROTAS } from './rotas.js';
 import { calendario } from './resumo.js';
@@ -25,11 +25,6 @@ const API_VERSAO = 4;
 const ID_CHAT = /^[A-Za-z0-9_-]{8,70}$/;
 const CURSOR = /^\d{1,15}$/;
 
-function igual(a, b) {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
-}
 
 export function criarApp({
   config, hermes, log, agora = Date.now, uso: usoInjetado = null, automatico: autoInjetado = null,
@@ -78,25 +73,9 @@ export function criarApp({
     return Buffer.byteLength(texto);
   }
 
-  // ---- autenticação (temporária; substituível por auth.js) ----
-  function autenticarPadrao(req, tipos) {
-    const cab = req.headers.authorization ?? '';
-    const m = /^Bearer\s+(.+)$/i.exec(cab);
-    const hash = m ? sha256(m[1].trim()) : null;
-    for (const tipo of tipos) {
-      if (tipo === 'app' && hash) {
-        for (const [h, usuario] of config.tokens) if (igual(h, hash)) return { tipo, usuario, tokenId: h.slice(0, 12) };
-      } else if (tipo === 'mcp' && hash) {
-        for (const [h, usuario] of config.tokensAgente) if (igual(h, hash)) return { tipo, usuario, tokenId: h.slice(0, 12) };
-      } else if (tipo === 'agd') {
-        const dado = req.headers['x-agenda-segredo'];
-        if (config.agendaSegredo && typeof dado === 'string' && igual(sha256(dado), sha256(config.agendaSegredo))) {
-          return { tipo, usuario: null, tokenId: 'agendador' };
-        }
-      }
-    }
-    return null;
-  }
+  // ---- autenticação (auth.js). Padrão sem limites de taxa e só com os tokens do config (testes);
+  // o index.js injeta o autenticador de produção (tokens.sqlite + limites). ----
+  const autenticarPadrao = criarAutenticador({ config, store: null, legado: true, limitar: false, agora, log });
   const autenticar = autenticarInjetado ?? autenticarPadrao;
 
   function lerCorpo(req, maximo) {
@@ -538,9 +517,14 @@ export function criarApp({
 
     let auth = null;
     if (rota.tipos.length) {
-      auth = await autenticar(req, rota.tipos);
+      auth = await autenticar(req, rota.tipos, { rota, socket });
+      if (auth?.bloqueado) {
+        log('recusado', { status: 429, codigo: auth.codigo ?? 'limite_de_taxa', rota: rota.id, socket });
+        responder(res, 429, { erro: 'muitas_requisicoes' }, { 'Retry-After': String(auth.espera ?? 60) });
+        return;
+      }
       if (!auth || !rota.tipos.includes(auth.tipo)) {
-        log('recusado', { status: 401, codigo: rota.id === 'mcp' ? 'mcp_nao_autorizado' : 'nao_autorizado' });
+        log('recusado', { status: 401, codigo: rota.id === 'mcp' ? 'mcp_nao_autorizado' : 'nao_autorizado', rota: rota.id, socket });
         responder(res, 401, { erro: 'nao_autorizado' }, { 'WWW-Authenticate': 'Bearer' });
         return;
       }

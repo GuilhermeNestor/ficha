@@ -2,6 +2,8 @@ import { lerConfig } from './config.js';
 import { criarLog } from './log.js';
 import { criarHermes } from './hermes.js';
 import { criarApp } from './app.js';
+import { criarAutenticador } from './auth.js';
+import { abrirTokens } from './tokens.js';
 import { prepararAmbiente, aplicarExtras, ehLoopback } from './ambiente.js';
 
 // Carrega o .env sem dependências (Node 20.6+: --env-file também funciona).
@@ -18,7 +20,13 @@ if (!ehLoopback(config.host) && process.env.FP_PERMITIR_HOST_EXTERNO !== '1') {
 }
 const log = criarLog();
 const hermes = criarHermes(config);
-const servidor = criarApp({ config, hermes, log });
+// SEGURANCA §3.1: tokens por hash em tokens.sqlite; legado (env) só com FP_TOKENS_LEGADO=1.
+const tokens = abrirTokens(config.arquivoTokens);
+if (tokens.ativos('app') === 0 && !(config.tokensLegado && config.tokens.size > 0)) {
+  throw new Error('Nenhum token de app ativo. Crie um: sudo -u fp node src/tokens.js criar --tipo app --usuario <nome>');
+}
+const autenticar = criarAutenticador({ config, store: tokens, legado: config.tokensLegado, limitar: true, log });
+const servidor = criarApp({ config, hermes, log, autenticar });
 
 const portas = await servidor.escutar({ host: config.host, porta: config.port, portaInterna: config.portaInterna });
 log('iniciado', { modo: config.modo, status: portas.publica });
@@ -28,7 +36,7 @@ if (config.modo === 'mock') {
 
 for (const sinal of ['SIGINT', 'SIGTERM']) {
   process.on(sinal, () => {
-    servidor.close(() => process.exit(0));
+    servidor.close(() => { try { tokens.fechar(); } catch { /* já fechado */ } process.exit(0); });
     setTimeout(() => process.exit(0), 5000).unref();
   });
 }

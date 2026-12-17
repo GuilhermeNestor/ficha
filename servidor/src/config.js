@@ -37,8 +37,11 @@ export function lerConfig(env = process.env) {
     }
     tokens.set(sha256(token), usuario);
   }
-  if (tokens.size === 0) {
-    throw new Error('Defina API_TOKENS (usuario:token) no .env.');
+  // SEGURANCA §3.1: tokens novos ficam em tokens.sqlite (src/tokens.js). API_TOKENS/AGENTE_TOKENS/AGENDA_SEGREDO
+  // são LEGADO, aceitos só com FP_TOKENS_LEGADO=1 (padrão nesta versão). Com 0 e variáveis presentes: recusa.
+  const legado = (env.FP_TOKENS_LEGADO ?? '1') !== '0';
+  if (!legado && (env.API_TOKENS || env.AGENTE_TOKENS || env.AGENDA_SEGREDO)) {
+    throw new Error('FP_TOKENS_LEGADO=0 mas API_TOKENS/AGENTE_TOKENS/AGENDA_SEGREDO ainda estão definidos: remova-os (já revogados?).');
   }
 
   const modo = (env.HERMES_MODO ?? 'mock').toLowerCase();
@@ -58,7 +61,7 @@ export function lerConfig(env = process.env) {
     tokensAgente.set(sha256(par.slice(i + 1)), par.slice(0, i));
   }
   for (const u of tokensAgente.values()) {
-    if (![...tokens.values()].includes(u)) throw new Error(`AGENTE_TOKENS: o usuário "${u}" não existe em API_TOKENS.`);
+    if (tokens.size && ![...tokens.values()].includes(u)) throw new Error(`AGENTE_TOKENS: o usuário "${u}" não existe em API_TOKENS.`);
   }
 
   const cfg = {
@@ -67,6 +70,8 @@ export function lerConfig(env = process.env) {
     tokens,
     modo,
     tokensAgente,
+    tokensLegado: legado,
+    arquivoTokens: env.FP_ARQUIVO_TOKENS ?? './dados/tokens.sqlite',
     // ---- Hermes Agent (chat e revisão semanal pelo agente) ----
     agente: {
       url: (env.AGENTE_URL ?? '').replace(/\/+$/, ''), // ex.: http://127.0.0.1:8642

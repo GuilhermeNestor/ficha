@@ -10,22 +10,54 @@ const MAX_CAPTURAS = 12;
 const MAX_BYTES_CAPTURA = 150_000;
 const VERSOES = ['2025-06-18', '2025-03-26', '2024-11-05'];
 
-export function criarMcp({ consultas, agora = Date.now, log = () => {} }) {
-  const capturas = new Map(); // usuario -> { ate, chamadas }
+// Chamadas de ferramenta por execução (revisão): acima disso a ferramenta devolve isError (SEGURANCA §3.10).
+export const MAX_CHAMADAS_EXECUCAO = 20;
+const MAX_LOTE = 10;
 
+export function criarMcp({ consultas, agora = Date.now, log = () => {} }) {
+  // Capturas por ID DE EXECUÇÃO (avaliacaoId), não por usuário. `ativa` aponta, por usuário, a execução
+  // em curso: o agente.js serializa as chamadas ao Hermes por usuário, então toda consulta MCP que chega
+  // enquanto há execução ativa pertence a ela. Sem execução ativa: servida, não capturada.
+  const execucoes = new Map(); // execucao -> { usuario, ate, chamadas, bytes, total }
+  const ativa = new Map(); // usuario -> execucao
+
+  function iniciarExecucao({ execucao, usuario, ate }) {
+    if (typeof execucao !== 'string' || !execucao) throw new Error('execucao obrigatória.');
+    if (typeof usuario !== 'string' || !usuario) throw new Error('usuario obrigatório.');
+    const c = { usuario, ate: ate ?? agora(), chamadas: [], bytes: 0, total: 0 };
+    execucoes.set(execucao, c);
+    ativa.set(usuario, execucao);
+    return {
+      execucao,
+      chamadas: c.chamadas,
+      get total() { return c.total; },
+      fim: () => {
+        if (execucoes.get(execucao) === c) execucoes.delete(execucao);
+        if (ativa.get(usuario) === execucao) ativa.delete(usuario);
+      },
+    };
+  }
+  /** Compatibilidade (testes antigos): captura com execução sintética. */
   function iniciarCaptura(usuario, ate) {
-    const c = { ate, chamadas: [], bytes: 0 };
-    capturas.set(usuario, c);
-    return { chamadas: c.chamadas, fim: () => { if (capturas.get(usuario) === c) capturas.delete(usuario); } };
+    return iniciarExecucao({ execucao: `cap:${usuario}:${agora()}:${Math.random()}`, usuario, ate });
   }
 
   function chamarFerramenta(usuario, nome, args) {
-    const c = capturas.get(usuario);
+    const idExec = ativa.get(usuario);
+    const c = idExec ? execucoes.get(idExec) : null;
+    if (c && c.usuario !== usuario) throw new Error('execução de outro usuário'); // não deve acontecer
+    if (c) {
+      c.total++;
+      if (c.total > MAX_CHAMADAS_EXECUCAO) {
+        throw new consultas.ErroFerramenta('Limite de consultas desta análise atingido. Responda com o que já tem.');
+      }
+    }
     const r = consultas.executar(usuario, nome, args, c?.ate ?? agora());
     if (c && c.chamadas.length < MAX_CAPTURAS && c.bytes + r.texto.length <= MAX_BYTES_CAPTURA) {
       c.bytes += r.texto.length;
       c.chamadas.push({ ferramenta: nome, argumentos: args ?? {}, resultado: r.dados });
     }
+    if (!c) log('ferramenta', { usuario, ferramenta: String(nome).slice(0, 40), codigo: 'fora_de_execucao' });
     return r;
   }
 
@@ -73,7 +105,7 @@ export function criarMcp({ consultas, agora = Date.now, log = () => {} }) {
   /** Corpo (já lido) -> { status, corpo }. */
   function tratar(usuario, corpo) {
     if (Array.isArray(corpo)) {
-      if (corpo.length === 0 || corpo.length > 20) return { status: 400, corpo: erro(null, -32600, 'Lote inválido.') };
+      if (corpo.length === 0 || corpo.length > MAX_LOTE) return { status: 400, corpo: erro(null, -32600, 'Lote inválido.') };
       const r = corpo.map((m) => tratarMensagem(usuario, m)).filter((x) => x !== null);
       return r.length ? { status: 200, corpo: r } : { status: 202, corpo: null };
     }
@@ -81,5 +113,5 @@ export function criarMcp({ consultas, agora = Date.now, log = () => {} }) {
     return r ? { status: 200, corpo: r } : { status: 202, corpo: null };
   }
 
-  return { tratar, iniciarCaptura };
+  return { tratar, iniciarExecucao, iniciarCaptura, execucaoAtiva: (u) => ativa.get(u) ?? null };
 }

@@ -53,7 +53,7 @@ const proc = spawn(process.execPath, ['src/index.js'], {
     API_TOKENS: `teste:${TOKEN}`, HERMES_MODO: 'openai',
     HERMES_URL: `http://127.0.0.1:${modelo.address().port}/v1/chat/completions`, HERMES_MODEL: 'falso',
     AGENDA_SEGREDO: SEGREDO, AGENDA_ATIVA: '0',
-    ARQUIVO_USO: join(dir, 'uso.json'), ARQUIVO_SNAPSHOTS: join(dir, 's.json'), ARQUIVO_HISTORICO: join(dir, 'h.sqlite'), ARQUIVO_CAIXA: join(dir, 'c.json'),
+    ARQUIVO_USO: join(dir, 'uso.json'), ARQUIVO_SNAPSHOTS: join(dir, 's.json'), ARQUIVO_HISTORICO: join(dir, 'h.sqlite'), ARQUIVO_CAIXA: join(dir, 'c.json'), FP_ARQUIVO_TOKENS: join(dir, 'tokens.sqlite'),
   },
   stdio: ['ignore', 'ignore', 'inherit'],
 });
