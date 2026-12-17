@@ -32,5 +32,5 @@ export function aplicarExtras(config, extras) {
   return config;
 }
 
-const LOOPBACK = new Set(['127.0.0.1', '::1', 'localhost']);
+const LOOPBACK = new Set(['127.0.0.1', '::1']);
 export const ehLoopback = (host) => LOOPBACK.has(host);

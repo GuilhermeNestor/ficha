@@ -540,7 +540,19 @@ export function criarApp({
     const cl = req.headers['content-length'];
     const temCorpo = (cl != null && Number(cl) > 0) || req.headers['transfer-encoding'] != null;
     if (rota.corpoMax === 0 ? temCorpo : (cl != null && Number(cl) > rota.corpoMax)) {
-      responder(res, 413, { erro: 'corpo_grande_demais' }, { Connection: 'close' });
+      // Drena o corpo (com teto) antes de responder: fechar com bytes pendentes gera RST e o
+      // cliente veria "falha de rede" em vez de 413, e repetiria o envio indefinidamente.
+      let lidos = 0;
+      let respondido = false;
+      const recusar = () => {
+        if (respondido) return;
+        respondido = true;
+        if (!res.headersSent) responder(res, 413, { erro: 'corpo_grande_demais' }, { Connection: 'close' });
+      };
+      req.on('data', (b) => { lidos += b.length; if (lidos > 2 * 1024 * 1024) { recusar(); req.destroy(); } });
+      req.on('end', recusar);
+      req.on('error', () => {});
+      req.resume();
       return;
     }
     const comJson = rota.corpoMax > 0 && (temCorpo || !rota.corpoOpcional) && ['POST', 'PUT'].includes(rota.metodo);
