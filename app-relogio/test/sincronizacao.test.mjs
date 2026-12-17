@@ -162,30 +162,110 @@ test('detalhes mostra o tempo ativo descontando pausas', () => {
   assert.match(texto(), /8 min/);
 });
 
-// ---------- app-side: só repassa ACK que confere ----------
+// ---------- app-side: só repassa ACK que confere (protocolo v2 com HMAC, SEGURANCA §3.6) ----------
 
-function chamarLado(req, body) {
-  globalThis.fetch = async () => ({ body: typeof body === 'function' ? body(req) : body });
-  return new Promise(res => lado.onRequest(req, (_, dados) => res(dados)));
+const { macPedido, macResposta } = await import('../app-side/index.js');
+const TOKEN_PONTE = 'fpponte_' + 'k'.repeat(43);
+const guardado = new Map();
+globalThis.settings = { settingsStorage: {
+  getItem: k => guardado.get(k), setItem: (k, v) => guardado.set(k, v), removeItem: k => guardado.delete(k) } };
+
+/** Celular falso: confere o MAC do pedido e assina a resposta; `dados(params)` decide o conteúdo. */
+function celularPonte(dados, { token = TOKEN_PONTE, assinar = true, adulterar = false } = {}) {
+  const pedidos = [];
+  globalThis.fetch = async o => {
+    const env = JSON.parse(o.body);
+    pedidos.push({ url: o.url, env });
+    assert.equal(env.versao, 2);
+    assert.ok(!o.body.includes(token), 'o segredo não pode trafegar no pedido');
+    assert.equal(env.mac, macPedido(token, env.requestId, env.ts, env.method, env.paramsJson));
+    const d = typeof dados === 'function' ? dados(JSON.parse(env.paramsJson)) : dados;
+    let dj = JSON.stringify(d);
+    const mac = assinar ? macResposta(token, env.requestId, dj) : undefined;
+    if (adulterar) dj = dj.replace('true', 'false ');
+    return { body: assinar ? { app: 'ficha-treino', requestId: env.requestId, dadosJson: dj, mac } : { app: 'ficha-treino', requestId: env.requestId, dados: d } };
+  };
+  return pedidos;
 }
-const envelope = dados => opts => ({ app: 'ficha-treino', requestId: JSON.parse(opts.body).requestId, dados });
+const chamarLado = req => new Promise(res => lado.onRequest(req, (_, dados) => res(dados)));
 
 test('app-side recusa método desconhecido', async () => {
-  assert.match((await chamarLado({ method: 'apagar.tudo' }, {})).erro, /desconhecida/);
+  assert.match((await chamarLado({ method: 'apagar.tudo' })).erro, /desconhecida/);
 });
 
-test('app-side só aceita ACK do mesmo resultado e persistido', async () => {
+test('app-side só aceita ACK do mesmo resultado, persistido e ASSINADO', async () => {
+  guardado.set('fp_ponte_token', TOKEN_PONTE);
   const req = { method: 'resultado.salvar', params: { resultado: { id: 'r1' } } };
-  const comCorpo = d => { let capturado; globalThis.fetch = async o => { capturado = o; return { body: envelope(d)(o) }; };
-    return new Promise(res => lado.onRequest(req, (_, x) => res(x))); };
-  assert.equal((await comCorpo({ versao: 1, persistido: true, resultadoId: 'r1' })).resultadoId, 'r1');
-  assert.match((await comCorpo({ versao: 1, persistido: true, resultadoId: 'r2' })).erro, /inválida/);
-  assert.match((await comCorpo({ versao: 1, persistido: false, resultadoId: 'r1' })).erro, /inválida/);
-  assert.match((await comCorpo({ versao: 2, persistido: true, resultadoId: 'r1' })).erro, /incompatível/);
+  celularPonte({ versao: 1, persistido: true, resultadoId: 'r1' });
+  assert.equal((await chamarLado(req)).resultadoId, 'r1');
+  celularPonte({ versao: 1, persistido: true, resultadoId: 'r2' });
+  assert.match((await chamarLado(req)).erro, /inválida/);
+  celularPonte({ versao: 1, persistido: false, resultadoId: 'r1' });
+  assert.match((await chamarLado(req)).erro, /inválida/);
+  celularPonte({ versao: 2, persistido: true, resultadoId: 'r1' });
+  assert.match((await chamarLado(req)).erro, /incompatível/);
+  // porta ocupada por outro app (não conhece o segredo): resposta sem MAC válido nunca vira ACK
+  celularPonte({ versao: 1, persistido: true, resultadoId: 'r1' }, { adulterar: true });
+  assert.match((await chamarLado(req)).erro, /assinatura/);
+  celularPonte({ versao: 1, persistido: true, resultadoId: 'r1' }, { assinar: false });
+  assert.equal((await chamarLado(req)).resultadoId, undefined);
 });
 
 test('app-side recusa resposta com requestId trocado (resposta de outro pedido)', async () => {
-  const r = await chamarLado({ method: 'fichas.obter', params: {} },
-    { app: 'ficha-treino', requestId: 'velho', dados: { versao: 1, pacote: {} } });
-  assert.match(r.erro, /inválida/);
+  guardado.set('fp_ponte_token', TOKEN_PONTE);
+  globalThis.fetch = async () => ({ body: { app: 'ficha-treino', requestId: 'velho', dadosJson: '{}', mac: 'x' } });
+  assert.match((await chamarLado({ method: 'fichas.obter', params: {} })).erro, /inválida/);
+});
+
+test('app-side sem segredo pareia: guarda o token e mostra o código no relógio', async () => {
+  guardado.clear();
+  const urls = [];
+  globalThis.fetch = async o => {
+    urls.push(o.url);
+    const env = JSON.parse(o.body);
+    return { body: { app: 'ficha-treino', requestId: env.requestId, dados: { versao: 2, token: TOKEN_PONTE, codigo: '123456' } } };
+  };
+  const r = await chamarLado({ method: 'fichas.obter', params: { versao: 1, revisao: 0 } });
+  assert.match(r.erro, /código 123456/);
+  assert.deepEqual(urls, ['http://127.0.0.1:8765/parear']);
+  assert.equal(guardado.get('fp_ponte_token'), TOKEN_PONTE);
+  // pareamento fechado no celular
+  guardado.clear();
+  globalThis.fetch = async o => ({ body: { app: 'ficha-treino', requestId: JSON.parse(o.body).requestId, dados: { erro: 'Abra Ficha de Treino no celular e toque em "Parear relógio".' } } });
+  assert.match((await chamarLado({ method: 'fichas.obter', params: {} })).erro, /Parear relógio/);
+  assert.equal(guardado.has('fp_ponte_token'), false);
+});
+
+test('app-side: celular esqueceu o pareamento -> apaga o segredo e pareia de novo; aguardando confirmação mantém', async () => {
+  guardado.set('fp_ponte_token', TOKEN_PONTE);
+  let n = 0;
+  globalThis.fetch = async o => {
+    const env = JSON.parse(o.body);
+    n++;
+    if (o.url.endsWith('/rpc')) return { body: { app: 'ficha-treino', requestId: env.requestId, dados: { erro: 'aguardando_confirmacao' } } };
+    throw new Error('não deveria parear');
+  };
+  assert.match((await chamarLado({ method: 'fichas.obter', params: {} })).erro, /Confirme o código/);
+  assert.equal(guardado.get('fp_ponte_token'), TOKEN_PONTE);
+  globalThis.fetch = async o => {
+    const env = JSON.parse(o.body);
+    if (o.url.endsWith('/rpc')) return { body: { app: 'ficha-treino', requestId: env.requestId, dados: { erro: 'pareamento_necessario' } } };
+    return { body: { app: 'ficha-treino', requestId: env.requestId, dados: { versao: 2, token: 'fpponte_' + 'z'.repeat(43), codigo: '654321' } } };
+  };
+  assert.match((await chamarLado({ method: 'fichas.obter', params: {} })).erro, /654321/);
+  assert.equal(guardado.get('fp_ponte_token'), 'fpponte_' + 'z'.repeat(43));
+  assert.ok(n >= 1);
+});
+
+test('app-side: HMAC igual ao do celular (mesmos vetores do ponte_test.dart, inclusive UTF-8)', () => {
+  assert.equal(macPedido('fpponte_k', 'r1', 1000, 'fichas.obter', '{"versao":1,"revisao":0}'),
+    'd62ba46bad1b7de212052268a858961d7b348b015e49716d3c2062e78d42a069');
+  assert.equal(macResposta('fpponte_k', 'r1', '{"ok":"ção"}'),
+    '74dae797d069494d75bf12826dc1b3a51cdce87f608e83899a946935f19c08a2');
+});
+
+test('app-side: nenhum segredo fixo no código', async () => {
+  const { readFileSync } = await import('node:fs');
+  const fonte = readFileSync(new URL('../app-side/index.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(fonte, /ficha_9a7e2b46|X-Ficha-Token/);
 });
