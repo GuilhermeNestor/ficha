@@ -3,4 +3,7 @@
 abstract class AjustesSql {
   Future<String?> ajuste(String chave);
   Future<void> definirAjuste(String chave, String? valor);
+
+  /// Remove do arquivo as páginas livres (onde um valor apagado ainda poderia estar): checkpoint do WAL + VACUUM.
+  Future<void> expurgarApagados();
 }

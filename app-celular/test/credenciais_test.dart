@@ -3,6 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _Sql implements AjustesSql {
   final Map<String, String> m = {};
+  int expurgos = 0;
+  @override
+  Future<void> expurgarApagados() async => expurgos++;
   @override
   Future<String?> ajuste(String c) async => m[c];
   @override
@@ -61,10 +64,12 @@ void main() {
     await Credenciais.migrarDoSqlite(sql);
     expect(sql.m.containsKey('ia_token'), isFalse);
     expect(sql.m['seguranca_v1'], '1');
+    expect(sql.expurgos, 1, reason: 'VACUUM depois de apagar o token');
     expect((await Credenciais.servidor())!.token, _token);
     // segunda vez: nada muda, nada quebra
     await Credenciais.migrarDoSqlite(sql);
     expect((await Credenciais.servidor())!.token, _token);
+    expect(sql.expurgos, 1);
   });
 
   test('migração: token legado vira tokenId legado; sem URL mantém no SQLite', () async {

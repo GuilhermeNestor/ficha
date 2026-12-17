@@ -28,6 +28,8 @@ Future<void> main() async {
   } catch (_) {
     // Falha do Keystore: o app abre sem servidor configurado (nunca grava o token de volta no SQLite).
   }
+  // Sobras de backup exportado (arquivo cifrado ou cópia clara interrompida) não ficam no aparelho.
+  await Backup.instancia.limparTemporarios();
   runApp(const MyApp());
 }
 
@@ -357,19 +359,85 @@ class _TelaInicialState extends State<TelaInicial>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(texto)));
   }
 
+  /// Pede a senha do backup. [confirmar]: digitar duas vezes (exportação).
+  Future<String?> _pedirSenha({required bool confirmar}) async {
+    final a = TextEditingController();
+    final b = TextEditingController();
+    String? erro;
+    final r = await showDialog<String>(
+      context: context,
+      builder: (contexto) => StatefulBuilder(
+        builder: (contexto, mudar) => AlertDialog(
+          title: Text(confirmar ? 'Senha do backup' : 'Senha deste backup'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (confirmar)
+                const Text(
+                  'O arquivo sai criptografado. Sem esta senha ninguém o abre — '
+                  'nem você: não há como recuperar a senha.',
+                ),
+              TextField(
+                controller: a,
+                obscureText: true,
+                autofocus: true,
+                enableSuggestions: false,
+                autocorrect: false,
+                decoration: InputDecoration(labelText: 'Senha (mínimo $senhaMinima caracteres)'),
+              ),
+              if (confirmar)
+                TextField(
+                  controller: b,
+                  obscureText: true,
+                  enableSuggestions: false,
+                  autocorrect: false,
+                  decoration: const InputDecoration(labelText: 'Repita a senha'),
+                ),
+              if (erro != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(erro!)),
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(contexto), child: const Text('Cancelar')),
+            FilledButton(
+              onPressed: () {
+                if (confirmar && a.text.length < senhaMinima) {
+                  mudar(() => erro = 'Use pelo menos $senhaMinima caracteres.');
+                } else if (confirmar && a.text != b.text) {
+                  mudar(() => erro = 'As senhas não conferem.');
+                } else if (a.text.isEmpty) {
+                  mudar(() => erro = 'Informe a senha.');
+                } else {
+                  Navigator.pop(contexto, a.text);
+                }
+              },
+              child: const Text('Continuar'),
+            ),
+          ],
+        ),
+      ),
+    );
+    a.dispose();
+    b.dispose();
+    return r;
+  }
+
   Future<void> _fazerBackup() async {
-    _avisar('Gerando backup…');
+    final senha = await _pedirSenha(confirmar: true);
+    if (senha == null) return;
+    _avisar('Gerando backup criptografado…');
     try {
-      final arquivo = await Backup.instancia.criar();
+      final arquivo = await Backup.instancia.criar(senha: senha);
       await SharePlus.instance.share(
         ShareParams(
           title: 'Backup da Ficha de Treino',
-          text: 'Guarde este arquivo fora do celular (Drive, e-mail, PC).',
+          text: 'Backup criptografado. Guarde fora do celular (Drive, e-mail, PC) e guarde a senha.',
           files: [XFile(arquivo.path, mimeType: 'application/octet-stream')],
         ),
       );
     } catch (e) {
       _avisar('Backup não concluído: ${mensagemErro(e)}');
+    } finally {
+      await Backup.instancia.limparTemporarios();
     }
   }
 
@@ -378,7 +446,14 @@ class _TelaInicialState extends State<TelaInicial>
       final escolha = await FilePicker.pickFiles(type: FileType.any);
       final caminho = escolha?.files.single.path;
       if (caminho == null) return;
-      final m = await Backup.instancia.conferir(caminho);
+      final tipo = await Backup.instancia.tipo(caminho);
+      String? senha;
+      if (tipo == 2) {
+        if (!mounted) return;
+        senha = await _pedirSenha(confirmar: false);
+        if (senha == null) return;
+      }
+      final m = await Backup.instancia.conferir(caminho, senha: senha);
       if (!mounted) return;
       final data = DateTime.fromMillisecondsSinceEpoch(m['criadoEm'] as int);
       final ok = await showDialog<bool>(
@@ -386,12 +461,14 @@ class _TelaInicialState extends State<TelaInicial>
         builder: (contexto) => AlertDialog(
           title: const Text('Restaurar backup?'),
           content: Text(
+            '${tipo == 1 ? 'ATENÇÃO: backup antigo, sem criptografia.\n\n' : ''}'
             'Backup de ${data.day}/${data.month}/${data.year} '
             '${data.hour}:${data.minute.toString().padLeft(2, '0')}\n'
             '${m['treinos']} treinos · ${m['fichas']} fichas · '
             '${m['medidas']} medidas · ${m['fotos']} fotos\n\n'
             'Os dados atuais deste celular serão substituídos pelos do backup. '
             'Uma cópia do banco atual fica guardada no aparelho. '
+            'O token do servidor não vem no backup: confira o Personal IA depois. '
             'Treinos pendentes no relógio continuam lá e podem ser '
             'sincronizados depois.',
           ),
@@ -408,7 +485,7 @@ class _TelaInicialState extends State<TelaInicial>
         ),
       );
       if (ok != true) return;
-      final r = await Backup.instancia.restaurar(caminho);
+      final r = await Backup.instancia.restaurar(caminho, senha: senha);
       await _carregar();
       if (mounted) setState(() => _iaTick++);
       _avisar('Backup restaurado: ${r['treinos']} treinos, '
@@ -539,6 +616,59 @@ class _TelaInicialState extends State<TelaInicial>
   // TELA INICIAL
   // ==========================================================
 
+  /// Pareamento da ponte Zepp (SEGURANCA.md §3.6): janela de 120 s, código conferido no relógio.
+  Widget _pareamentoRelogio(Ponte ponte) {
+    switch (ponte.estadoPareamento) {
+      case EstadoPareamento.pendente:
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'O relógio mostra o código ${ponte.codigoPareamento}? Só confirme se for igual.',
+              style: const TextStyle(color: Colors.white70),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () => setState(() => ponte.cancelarPareamento()),
+                    child: const Text('Cancelar'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () async {
+                      try {
+                        await ponte.confirmarPareamento();
+                      } catch (_) {
+                        _avisar('Não foi possível guardar o pareamento.');
+                      }
+                      if (mounted) setState(() {});
+                    },
+                    child: const Text('Confirmar'),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        );
+      case EstadoPareamento.aguardando:
+        return OutlinedButton(
+          onPressed: () => setState(() => ponte.cancelarPareamento()),
+          child: const Text('Aguardando o relógio… (cancelar)'),
+        );
+      case EstadoPareamento.fechado:
+      case EstadoPareamento.anulado:
+        return TextButton.icon(
+          onPressed: ponte.ativa ? () => setState(() => ponte.abrirPareamento()) : null,
+          icon: const Icon(Icons.link),
+          label: Text(ponte.pareado ? 'Parear relógio de novo' : 'Parear relógio'),
+        );
+    }
+  }
+
   Widget _listaFichas() {
     final ponte = Ponte.instancia;
 
@@ -638,6 +768,8 @@ class _TelaInicialState extends State<TelaInicial>
                     label: const Text('Sincronizar'),
                   ),
                 ),
+                const SizedBox(height: 8),
+                _pareamentoRelogio(ponte),
               ],
             ),
           ),

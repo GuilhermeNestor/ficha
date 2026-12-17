@@ -243,11 +243,11 @@ Concorrência global de chamadas ao modelo (avaliar + chat + revisão): 4. App: 
 
 ### 3.5 Android: credenciais, rede e backup do sistema
 
-**Pacotes (pubspec, só a Fase 4 edita).** `flutter_secure_storage` (versão estável atual,
-fixada), `cryptography` + `cryptography_flutter` (AES-GCM nativo). Se a versão fixada for 9.x:
-`AndroidOptions(encryptedSharedPreferences: true)`. Se for ≥10 (onde
-`encryptedSharedPreferences` foi descontinuado): opções padrão (cifra com chave no Keystore) e
-migração automática do pacote — **a validar** na versão escolhida e registrar no PROGRESSO.
+**Pacotes (pubspec, só a Fase 4 edita).** `flutter_secure_storage ^10.3.4` (Fase 3b), `cryptography ^2.9.0`
+(Argon2id + AES-GCM em Dart puro; `cryptography_flutter` **não** foi adicionado para não trazer código
+nativo novo — desempenho em aparelho a validar), `crypto ^3.0.8` (SHA-256/HMAC da equipe Dart, ponte).
+Na versão 10 do `flutter_secure_storage` o `encryptedSharedPreferences` foi descontinuado: usam-se as
+opções padrão (cifra com chave no Android Keystore) — comportamento em aparelho **a validar**.
 
 **API (`lib/credenciais.dart`, novo, Fase 4).**
 ```dart
@@ -330,17 +330,21 @@ visual por código.
 5. FP mostra o código da requisição aceita; usuário compara e toca "Confirmar". Só então o
    token fica ativo (`fp.ponte.v1`) e o anterior é revogado. "Cancelar"/expirar descarta.
 
-**Requisições (`POST /rpc`, `versao:2`).** O token não trafega após o pareamento:
-- pedido: cabeçalhos `X-Ficha-Ts` (ms), `X-Ficha-Mac` = hex(HMAC-SHA256(token,
-  `"req\n" + requestId + "\n" + ts + "\n" + hex(SHA-256(corpo))`));
+**Requisições (`POST /rpc`, `versao:2`).** O token não trafega após o pareamento. O MAC vai no
+**corpo** e cobre **texto JSON** (`paramsJson`/`dadosJson`), porque o `fetch` do app-side pode
+entregar o corpo já convertido em objeto (bytes originais perdidos):
+- pedido: `{versao:2, requestId, ts, method, paramsJson, mac}`,
+  `mac = hex(HMAC-SHA256(token, "req\n" + requestId + "\n" + ts + "\n" + method + "\n" + hex(SHA-256(paramsJson))))`;
 - FP valida MAC em tempo constante, |agora − ts| ≤ 60 s, `requestId` não repetido nos últimos
   10 min (cache em memória ≤ 1000);
-- resposta: `X-Ficha-Mac` = HMAC(token, `"resp\n" + requestId + "\n" + hex(SHA-256(corpo))`);
-  o app-side DEVE validar antes de confirmar ACK ao relógio. Isso impede que um app que ocupe
-  a porta 8765 (FP fechado) obtenha o token ou forje ACK.
-- HMAC no app-side via biblioteca auditada empacotada (`@noble/hashes`, sha256/hmac, sem
-  BigInt) — **a validar** no runtime do app-side (API 3.0). Se inviável: fallback v2a com
-  `X-Ficha-Token: <token por instalação>` (risco residual R-03 aumentado) — decisão registrada.
+- resposta: `{app, requestId, dadosJson, mac}`, `mac = HMAC(token, "resp\n" + requestId + "\n" + hex(SHA-256(dadosJson)))`;
+  o app-side DEVE validar antes de confirmar ACK ao relógio. Resposta sem MAC só é aceita como
+  **erro** (nunca como ACK). Isso impede que um app que ocupe a porta 8765 (FP fechado) obtenha o
+  token ou forje ACK.
+- HMAC no app-side via `@noble/hashes@1.8.0` (auditada; `hmac` + `sha256`), UTF-8 sem
+  `TextEncoder`. O módulo `sha2.js` cria constantes `BigInt` ao carregar: **a validar** que o runtime do
+  app-side (API 3.0) tem `BigInt` (o próprio `zml-side.js` exige `Buffer`). Se não tiver: fallback v2a
+  (segredo por instalação enviado como cabeçalho), risco R-03 maior — decisão a registrar.
 - Limites: corpo 512 KiB (existente), leitura 6 s, 20 falhas/min → ignora `/rpc` por 60 s e
   avisa na tela. Erros ao cliente só com códigos fixos (`token_invalido`, `formato_invalido`,
   `revisao_mais_recente`, …) (S-17).
@@ -425,8 +429,9 @@ API para a UI (Fase 3 consome): `Backup.criar({required String senha})`,
   variáveis/chaves na versão instalada).
 - Ferramentas: **todos os toolsets nativos desabilitados** (terminal, arquivos, web, browser,
   code execution, delegação/subagentes, criação de skills, cron) para a plataforma usada; só o
-  MCP `ficha` com `tools.include` das 4 ferramentas. O Hermes configura toolsets por plataforma
-  no `config.yaml` (via `hermes tools`) — chave exata **a validar na versão instalada**;
+  MCP `ficha` com `tools.include` das 11 ferramentas de `consultas.js` (Fase 3a). O Hermes configura toolsets por plataforma
+  em `platform_toolsets` do `config.yaml` (lista vazia = nenhum; segundo o `cli-config.yaml.example`
+  do repositório oficial em dez/2026) — **a validar na versão instalada**;
   evidência exigida: saída de listagem de ferramentas ativas anexada ao PROGRESSO e teste
   "peça para rodar `id`" que deve falhar por ausência de ferramenta.
 - Memória persistente/skills automáticas desligadas ou restritas ao diretório do Hermes (a validar).
@@ -467,7 +472,7 @@ API para a UI (Fase 3 consome): `Backup.criar({required String senha})`,
 - Limites: ≤ 20 `tools/call` por execução (excedente → `isError` "limite de consultas"),
   captura ≤ 12 chamadas / 150 kB (existente), texto por ferramenta ≤ `MAX_TEXTO` (existente),
   lote ≤ 10, corpo 64 KiB.
-- Somente leitura, allowlist fixa das 4 ferramentas, sem SQL arbitrário, sem ferramenta que
+- Somente leitura, allowlist fixa das 11 ferramentas (esquema estrito, propriedades extras = erro), sem SQL arbitrário, sem ferramenta que
   receba consulta livre; `tools/list` estático.
 - Sessões do Hermes (histórico de conversas) contêm dado de saúde: retenção 90 dias por
   limpeza agendada (a validar mecanismo), fora do backup por padrão (decisão §6).
@@ -665,6 +670,10 @@ Classificar cada item como **executado / simulado / pendente (dispositivo/EC2)**
 | R-07 | Sessões do Hermes guardam conversas com dado de saúde na EC2 | 0700, EBS criptografado, retenção 90 dias |
 | R-08 | Root/malware com acessibilidade no Android lê tudo | fora de escopo |
 | R-09 | Chaves de config do Hermes não verificadas nesta fase | evidência obrigatória na Fase 4/6 |
+| R-10 | Durante a janela de pareamento (120 s) um app local pode pedir `/parear` primeiro | o código só aparece no relógio de quem pediu; segundo pedido anula; o usuário só confirma se o código do relógio bater |
+| R-11 | Argon2id e AES-GCM em Dart puro: tempo/memória no aparelho desconhecidos | Isolate; parâmetros no cabeçalho; medir no aparelho (meta ≤ 3 s) |
+| R-12 | Filtros systemd (`SystemCallFilter`, `ProtectProc`, `IPAddressDeny`) não testados em Linux | `SystemCallErrorNumber=EPERM`; validar com `systemd-analyze security` e `journalctl` na instalação |
+| R-13 | Sessões em andamento do Hermes após timeout podem consultar o MCP durante a próxima execução | quarentena de 30 s (agente.js) + captura por execução; resíduo aceito |
 
 ---
 
@@ -676,3 +685,32 @@ Classificar cada item como **executado / simulado / pendente (dispositivo/EC2)**
 4. Aceitar o fallback v2a da ponte (token sem HMAC) se `@noble/hashes` não rodar no app-side.
 5. Janela de manutenção para migrar o EBS para volume criptografado.
 6. Corte único da ponte (FP + app-side atualizados juntos) — exige reinstalar os dois apps no mesmo dia.
+
+---
+
+## 7. Estado da implementação (Fase 4, fp-security)
+
+Tudo abaixo está no código, **sem commit** (o coordenador integra). "Executado" = teste rodado nesta
+máquina (Windows 11, Node 22.23, Flutter estável); nada rodou em Linux, Android real ou na EC2.
+
+| Item | Arquivos | Estado |
+|---|---|---|
+| Tokens por hash + CLI + migração do legado | `servidor/src/tokens.js` | executado (testes) |
+| Autenticação, 401 único, limites por token/rota, bloqueio por falhas (XFF só na pública) | `servidor/src/auth.js`, `app.js` (429), `index.js` | executado |
+| Config: legado `FP_TOKENS_LEGADO`, recusa 0 + variáveis, `API_TOKENS` opcional | `servidor/src/config.js` | executado |
+| MCP: captura por id de execução, 20 chamadas/execução, lote ≤ 10 | `servidor/src/mcp.js` | executado |
+| Log: `tokenId/socket/rota/metodo`; valor com cara de credencial vira `[removido]` | `servidor/src/log.js` | executado |
+| Deploy: systemd endurecido (8080/8081, IMDS bloqueado, `LoadCredential`), Tailscale Serve/ACL, UFW com confirmação, journald, logrotate (Hermes), unattended-upgrades, backup `age` + pull + restauração com rollback, `hermes/config.exemplo.yaml`, guia `INSTALACAO-EC2.md`; Caddyfile removido | `servidor/deploy/**` | estático testado; scripts só `bash -n`; **pendente EC2/Linux** |
+| Credenciais Android: revisão, expurgo (`VACUUM`) após migrar, token da ponte | `lib/credenciais.dart`, `ajustes_sql.dart`, `banco.dart` (`expurgarApagados`) | executado (mock do Keystore) |
+| Manifest: sem cleartext global, `rede.xml`, `<queries>` Tailscale; canal `fp/tailscale` com allowlist | `AndroidManifest.xml`, `res/xml/rede.xml`, `MainActivity.kt` | estático testado; **pendente aparelho** |
+| Backup v2 (Argon2id + AES-256-GCM), v1 lido, credenciais fora, fotos validadas, rollback | `lib/backup.dart`, `main.dart` (senha) | executado sem SQLite; **restauração real pendente aparelho** |
+| Ponte v2: pareamento com código, HMAC pedido/resposta, anti-reenvio, pausa por falhas | `lib/ponte.dart`, `main.dart` (Parear/Confirmar) | executado (servidor HTTP real em loopback) |
+| app-side v2 com `@noble/hashes@1.8.0` | `app-relogio/app-side/index.js`, `package.json` | executado em Node; **runtime Zepp pendente** |
+
+Correção incidental: `backup.dart` aceitava banco até v6, mas a Fase 3b criou a v7 — backups novos
+seriam recusados na restauração. Agora aceita até 7.
+
+Achados novos: (P3) `hash_canonico.dart` implementa SHA-256 à mão para o hash de sincronização
+(integridade, não segredo; tem teste dourado) — trocar por `package:crypto` quando a Fase 5 mexer
+nele. (P3) `app-relogio/node_modules/` versionado: `npm install` reescreveu fins de linha e trouxe
+`@noble/hashes` não versionado.

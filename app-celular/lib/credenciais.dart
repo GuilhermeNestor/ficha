@@ -13,7 +13,7 @@ export 'ajustes_sql.dart';
 // cuja origem seja idêntica; trocar a URL para outro servidor apaga o token.
 //
 // O armazenamento é injetável ([Credenciais.armazem]) para testar sem plugin.
-// Criado na Fase 3b; a Fase 4 (fp-security) revisa.
+// Criado na Fase 3b; revisado na Fase 4 (fp-security): expurgo após migrar, token da ponte, tempo constante.
 
 abstract class ArmazemSeguro {
   Future<String?> ler(String chave);
@@ -160,7 +160,16 @@ abstract final class Credenciais {
     return {'Authorization': 'Bearer ${c.token}'};
   }
 
-  static Future<String?> tokenPonte() => armazem.ler(chavePonte);
+  /// Segredo da ponte Zepp (pareamento, §3.6). Null se não pareado ou Keystore indisponível.
+  static Future<String?> tokenPonte() async {
+    try {
+      return await armazem.ler(chavePonte);
+    } catch (_) {
+      keystoreIndisponivel = true;
+      return null;
+    }
+  }
+
   static Future<void> definirTokenPonte(String? t) =>
       t == null ? armazem.apagar(chavePonte) : armazem.gravar(chavePonte, t);
 
@@ -187,7 +196,12 @@ abstract final class Credenciais {
         if (j is! Map || j['token'] != token) return; // divergência: não apaga; tenta no próximo início
       }
       await sql.definirAjuste('ia_token', null); // apaga do SQLite
-      await sql.definirAjuste('seguranca_v1', '1');
+      if (await sql.ajuste('seguranca_v1') != '1') {
+        try {
+          await sql.expurgarApagados(); // VACUUM: o valor apagado não sobra em páginas livres/WAL
+        } catch (_) {}
+        await sql.definirAjuste('seguranca_v1', '1');
+      }
     } catch (_) {
       keystoreIndisponivel = true; // o app segue em modo "não configurado"
     }

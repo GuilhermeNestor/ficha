@@ -1069,6 +1069,19 @@ class Banco implements AjustesSql {
     return l.isEmpty ? null : l.first['valor'] as String;
   }
 
+  /// SEGURANCA §3.5: depois de apagar o token, nada dele sobra em páginas livres ou no WAL.
+  @override
+  Future<void> expurgarApagados() async {
+    final db = await database;
+    try {
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch (_) {}
+    await db.execute('VACUUM');
+    try {
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch (_) {}
+  }
+
   @override
   Future<void> definirAjuste(String chave, String? valor) async {
     final db = await database;
