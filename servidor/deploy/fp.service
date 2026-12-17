@@ -1,21 +1,52 @@
+# API do FP (SEGURANCA.md §3.11). Ouve SÓ em loopback: 127.0.0.1:8080 (alvo do Tailscale Serve)
+# e 127.0.0.1:8081 (Hermes /mcp, timer /interno, /saude). Meta: `systemd-analyze security fp` <= 3.0.
 [Unit]
-Description=Personal IA (API do app de treino)
-After=network.target
+Description=FP - API do app de treino
+After=network-online.target
+Wants=network-online.target
 
 [Service]
+Type=simple
 User=fp
+Group=fp
 WorkingDirectory=/opt/fp
 EnvironmentFile=/etc/fp/api.conf
-UMask=0077
-ExecStart=/usr/bin/node src/index.js
+Environment=NODE_ENV=production FP_ARQUIVO_TOKENS=/opt/fp/dados/tokens.sqlite
+ExecStart=/usr/bin/node --max-http-header-size=8192 src/index.js
 Restart=on-failure
 RestartSec=3
-# Endurecimento básico
+UMask=0077
+# Endurecimento
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/opt/fp/dados
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RemoveIPC=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+# Chamada bloqueada devolve EPERM em vez de matar o processo (Node tenta setrlimit no início).
+SystemCallErrorNumber=EPERM
+# Sem MemoryDenyWriteExecute: o JIT do V8 precisa de páginas W+X.
+# IMDS da AWS inacessível (IPv4 e IPv6).
+IPAddressDeny=169.254.169.254 fd00:ec2::254
 
 [Install]
 WantedBy=multi-user.target

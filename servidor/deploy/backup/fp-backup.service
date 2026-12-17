@@ -1,0 +1,21 @@
+[Unit]
+Description=FP - backup criptografado (age) dos dados do servidor
+After=fp.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/fp/deploy/backup/fp-backup.sh
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/backups/fp
+ReadOnlyPaths=/opt/fp/dados /etc/fp -/var/lib/fp-hermes/.hermes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true

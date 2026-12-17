@@ -1,0 +1,21 @@
+{
+  // Policy do tailnet do FP (SEGURANCA.md §3.11). Só o que está listado é permitido.
+  // Remova a regra padrão {"action":"accept","src":["*"],"dst":["*:*"]} antes de aplicar.
+  // Sem autogroup:internet => ninguém usa exit node. Sem nodeAttrs de funnel => Funnel impossível.
+  "tagOwners": {
+    "tag:fp-servidor": ["autogroup:admin"],
+    "tag:fp-celular":  ["autogroup:admin"],
+    "tag:fp-admin":    ["autogroup:admin"]
+  },
+  "acls": [
+    {"action": "accept", "src": ["tag:fp-celular"], "dst": ["tag:fp-servidor:443"]},
+    {"action": "accept", "src": ["tag:fp-admin"],   "dst": ["tag:fp-servidor:22,443"]}
+  ],
+  "ssh": [],
+  "nodeAttrs": [],
+  "tests": [
+    {"src": "tag:fp-celular",  "accept": ["tag:fp-servidor:443"], "deny": ["tag:fp-servidor:22", "tag:fp-servidor:8080", "tag:fp-servidor:8081", "tag:fp-servidor:8642", "tag:fp-admin:22"]},
+    {"src": "tag:fp-admin",    "accept": ["tag:fp-servidor:22", "tag:fp-servidor:443"], "deny": ["tag:fp-servidor:8080", "tag:fp-servidor:8081"]},
+    {"src": "tag:fp-servidor", "deny":   ["tag:fp-admin:22", "tag:fp-celular:443"]}
+  ]
+}

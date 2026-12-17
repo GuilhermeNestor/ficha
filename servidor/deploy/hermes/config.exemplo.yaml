@@ -1,0 +1,58 @@
+# Exemplo de ~/.hermes/config.yaml do Hermes Agent para o FP (SEGURANCA.md §3.9).
+# Copie para /var/lib/fp-hermes/.hermes/config.yaml (dono fp-hermes, 0600). Segredos ficam em
+# /etc/fp/hermes.conf e /etc/fp/openrouter.conf (EnvironmentFile do fp-hermes.service), nunca aqui —
+# EXCETO o token fpmcp_ no cabeçalho do MCP (o Hermes precisa dele; arquivo 0600).
+#
+# A VALIDAR NA VERSÃO INSTALADA: os nomes abaixo seguem o cli-config.yaml.example do repositório
+# NousResearch/hermes-agent (dez/2026). Depois de instalar, confira com `hermes tools` / `hermes config`
+# e registre no PROGRESSO a lista de ferramentas ativas. Teste obrigatório: pedir ao agente "rode o
+# comando id" deve falhar por falta de ferramenta.
+
+# Plataforma usada: só a API local. Lista VAZIA = nenhum toolset nativo (sem terminal, arquivos,
+# web, browser, execução de código, delegação, cron). As ferramentas do MCP "ficha" continuam.
+platform_toolsets:
+  api_server: []
+  cli: []
+
+platforms:
+  api_server:
+    enabled: true
+    # Chave do chamador: use a variável API_SERVER_KEY (>= 256 bits) em /etc/fp/hermes.conf.
+    # Host: precisa ficar em 127.0.0.1 (porta 8642). A VALIDAR a chave de host/porta na versão instalada
+    # e conferir com `ss -ltnp | grep 8642` (nada em 0.0.0.0).
+
+terminal:
+  backend: "local"   # irrelevante sem o toolset terminal; nunca ssh/docker remoto
+  timeout: 30
+
+agent:
+  max_turns: 10      # teto de iterações por pedido (custo e laço de ferramentas)
+
+memory:
+  memory_enabled: false        # a memória do Personal fica no servidor (memoria.js), não no Hermes
+  user_profile_enabled: false
+  nudge_interval: 0
+
+skills:
+  creation_nudge_interval: 0   # o agente não cria skills (não grava código/instruções em disco)
+
+mcp_servers:
+  ficha:
+    url: http://127.0.0.1:8081/mcp     # socket INTERNA; nunca a 8080
+    headers:
+      Authorization: "Bearer fpmcp_<id>_<segredo>"   # sudo -u fp node src/tokens.js criar --tipo mcp --usuario <nome>
+    timeout: 30
+    connect_timeout: 10
+    tools:
+      include:
+        - resumo_do_periodo
+        - historico_do_exercicio
+        - historico_de_medidas
+        - consultar_recomendacoes
+        - desempenho_do_exercicio
+        - fichas_e_versoes
+        - volume_por_musculo
+        - resumos_semanais_e_ciclos
+        - resultado_das_recomendacoes
+        - consultar_memoria
+        - consultar_restricoes

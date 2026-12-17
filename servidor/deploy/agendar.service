@@ -1,10 +1,22 @@
-# Alternativa/reforço ao agendador interno: um timer do systemd chama o
-# endpoint idempotente. Pode rodar junto com o agendador interno sem duplicar.
+# Reforço do agendador interno: chama o endpoint idempotente na socket INTERNA (8081).
+# O token fpagd_ vem por LoadCredential (nunca na linha de comando nem no ambiente):
+#   /etc/fp/agenda.header contém UMA linha:  Authorization: Bearer fpagd_<id>_<segredo>
+#   (root:root 0600; o systemd entrega uma cópia legível só a este serviço).
 [Unit]
-Description=Dispara a avaliação semanal (idempotente)
+Description=FP - dispara a avaliação semanal (idempotente)
 After=fp.service
+Requires=fp.service
 
 [Service]
 Type=oneshot
-EnvironmentFile=/etc/fp/api.conf
-ExecStart=/usr/bin/curl -fsS -X POST -H "X-Agenda-Segredo: ${AGENDA_SEGREDO}" -H "Content-Type: application/json" -d "{}" http://127.0.0.1:8080/interno/agendar
+DynamicUser=yes
+LoadCredential=agenda.header:/etc/fp/agenda.header
+ExecStart=/usr/bin/curl -fsS --max-time 30 -X POST -H @${CREDENTIALS_DIRECTORY}/agenda.header -H "Content-Type: application/json" -d "{}" http://127.0.0.1:8081/interno/agendar
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
