@@ -1,0 +1,21 @@
+[Unit]
+Description=Personal IA (API do app de treino)
+After=network.target
+
+[Service]
+User=fp
+WorkingDirectory=/opt/fp
+EnvironmentFile=/etc/fp/api.conf
+UMask=0077
+ExecStart=/usr/bin/node src/index.js
+Restart=on-failure
+RestartSec=3
+# Endurecimento básico
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/fp/dados
+
+[Install]
+WantedBy=multi-user.target

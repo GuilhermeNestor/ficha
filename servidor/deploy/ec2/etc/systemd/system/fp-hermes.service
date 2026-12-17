@@ -1,0 +1,23 @@
+[Unit]
+Description=Hermes Agent do Ficha de Treino
+After=network-online.target fp.service
+Wants=network-online.target fp.service
+[Service]
+Type=simple
+User=fp-hermes
+WorkingDirectory=/var/lib/fp-hermes
+Environment=HOME=/var/lib/fp-hermes
+Environment=PATH=/var/lib/fp-hermes/.local/bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/fp/hermes.conf
+EnvironmentFile=/etc/fp/openrouter.conf
+ExecStart=/var/lib/fp-hermes/.local/bin/hermes gateway run
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/fp-hermes
+[Install]
+WantedBy=multi-user.target

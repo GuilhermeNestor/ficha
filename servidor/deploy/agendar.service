@@ -1,0 +1,10 @@
+# Alternativa/reforço ao agendador interno: um timer do systemd chama o
+# endpoint idempotente. Pode rodar junto com o agendador interno sem duplicar.
+[Unit]
+Description=Dispara a avaliação semanal (idempotente)
+After=fp.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/fp/api.conf
+ExecStart=/usr/bin/curl -fsS -X POST -H "X-Agenda-Segredo: ${AGENDA_SEGREDO}" -H "Content-Type: application/json" -d "{}" http://127.0.0.1:8080/interno/agendar

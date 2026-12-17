@@ -1,0 +1,10 @@
+[Unit]
+Description=Avaliação semanal: tenta a cada 15 min no domingo à noite
+
+[Timer]
+# O servidor só gera a partir do horário configurado e só uma vez por semana.
+OnCalendar=Sun *-*-* 18..23:00/15
+Persistent=true
+
+[Install]
+WantedBy=timers.target
