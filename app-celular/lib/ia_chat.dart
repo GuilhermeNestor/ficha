@@ -3,6 +3,85 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'ia_auto.dart';
+import 'sincronia.dart';
+
+const maxTextoChat = 8000;
+
+/// Cliente do chat com paginação e acompanhamento por ID (testável com um [Transporte] falso).
+class ClienteChat {
+  ClienteChat(this.api);
+  final Transporte api;
+
+  static const porPagina = 50;
+
+  /// Texto puro, no máximo 8000 caracteres, sem caracteres de controle (exceto quebra de linha).
+  static String limpar(Object? t) {
+    final x = '$t'.replaceAll(RegExp(r'[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]'), '');
+    return x.length > maxTextoChat ? x.substring(0, maxTextoChat) : x;
+  }
+
+  Map<String, dynamic> _msg(Map m) => {
+        'seq': m['seq'], 'id': '${m['id']}', 'papel': '${m['papel']}', 'texto': limpar(m['texto']),
+        'estado': '${m['estado']}', 'criadoEm': m['criadoEm'],
+      };
+
+  Future<PaginaChat> _ler(String caminho) async {
+    final r = await api.chamar('GET', caminho, null);
+    if (r.status == 401 || r.status == 403) throw ErroAcesso();
+    if (!r.ok || r.corpo is! Map) throw ErroRede('O servidor recusou o pedido (${r.status}).');
+    final c = r.corpo as Map;
+    return PaginaChat(
+      mensagens: [for (final m in (c['mensagens'] as List? ?? const [])) if (m is Map) _msg(m)],
+      maisAntigas: c['maisAntigas'] == true,
+      maisNovas: c['maisNovas'] == true,
+      proximoApos: c['proximoApos'] is int ? c['proximoApos'] as int : null,
+      pendentes: [for (final x in (c['pendentes'] as List? ?? const [])) '$x'],
+      agente: '${c['agente']}',
+    );
+  }
+
+  /// Abre nas mensagens mais recentes.
+  Future<PaginaChat> recentes({int limite = porPagina}) => _ler('/chat?limite=$limite');
+
+  /// Carrega as mais antigas que [seq].
+  Future<PaginaChat> antigas(int seq, {int limite = porPagina}) => _ler('/chat?antes=$seq&limite=$limite');
+
+  /// Mensagens depois de [seq].
+  Future<PaginaChat> novas(int seq, {int limite = 100}) => _ler('/chat?apos=$seq&limite=$limite');
+
+  /// Acompanha UMA resposta pelo id até sair de "processando". 404 = o servidor não a conhece.
+  Future<Map<String, dynamic>?> resposta(String id) async {
+    final r = await api.chamar('GET', '/chat?id=$id', null);
+    if (r.status == 404) return null;
+    if (!r.ok || r.corpo is! Map) throw ErroRede('O servidor recusou o pedido (${r.status}).');
+    final l = (r.corpo as Map)['mensagens'] as List?;
+    return l == null || l.isEmpty ? null : _msg(l.first as Map);
+  }
+
+  /// Envia a mensagem (id gerado pelo app: reenviar o mesmo id nunca chama o agente duas vezes).
+  /// Devolve o id da resposta a acompanhar.
+  Future<String> enviar(String id, String texto) async {
+    final r = await api.chamar('POST', '/chat', {'id': id, 'mensagem': texto});
+    if (r.status == 401 || r.status == 403) throw ErroAcesso();
+    if (r.status == 429) throw ErroRede('Muitas mensagens. Aguarde um pouco.');
+    if (r.status == 422) throw ErroRede('Mensagem inválida (até 2000 caracteres).');
+    if (!r.ok || r.corpo is! Map) throw ErroRede('O servidor recusou o pedido (${r.status}).');
+    return '${(r.corpo as Map)['id']}';
+  }
+}
+
+class PaginaChat {
+  PaginaChat({
+    required this.mensagens, required this.maisAntigas, required this.maisNovas, this.proximoApos,
+    this.pendentes = const [], this.agente = 'demonstracao',
+  });
+  final List<Map<String, dynamic>> mensagens;
+  final bool maisAntigas;
+  final bool maisNovas;
+  final int? proximoApos;
+  final List<String> pendentes;
+  final String agente;
+}
 
 // Conversa com o Personal (Hermes Agent) pela aba Personal.
 //
@@ -28,14 +107,70 @@ class _TelaChatPersonalState extends State<TelaChatPersonal> {
   bool _enviando = false;
   Timer? _timer;
   bool _atualizando = false;
+  bool _maisAntigas = false;
+  bool _carregandoAntigas = false;
+  int _esperaMs = 1500; // acompanhamento da resposta pendente: recua até 8 s (sem polling agressivo)
+  late final ClienteChat _chat = ClienteChat(ServicoAutomatico.transporte);
 
   @override
   void initState() {
     super.initState();
-    _atualizar();
-    _timer = Timer.periodic(const Duration(seconds: 3), (_) {
-      if (_mensagens.any((m) => m['estado'] == 'processando')) _atualizar();
+    _atualizar(primeira: true);
+    _rolagem.addListener(() {
+      if (_rolagem.hasClients && _rolagem.position.pixels <= 40) _carregarAntigas();
     });
+  }
+
+  /// Só enquanto há resposta pendente: consulta por id, cada vez um pouco mais devagar.
+  void _agendarAcompanhamento() {
+    _timer?.cancel();
+    if (!_mensagens.any((m) => m['estado'] == 'processando')) {
+      _esperaMs = 1500;
+      return;
+    }
+    _timer = Timer(Duration(milliseconds: _esperaMs), () async {
+      _esperaMs = (_esperaMs * 1.6).round().clamp(1500, 8000);
+      await _acompanharPendentes();
+      if (mounted) _agendarAcompanhamento();
+    });
+  }
+
+  Future<void> _acompanharPendentes() async {
+    try {
+      for (final m in _mensagens.where((m) => m['estado'] == 'processando').toList()) {
+        final nova = await _chat.resposta('${m['id']}');
+        if (!mounted) return;
+        if (nova == null) {
+          setState(() { m['estado'] = 'falhou'; m['texto'] = 'O servidor não encontrou esta resposta.'; });
+        } else if (nova['estado'] != 'processando') {
+          setState(() { m..['estado'] = nova['estado']..['texto'] = nova['texto']; });
+        }
+      }
+    } catch (_) {
+      // sem conexão: tenta de novo no próximo ciclo
+    }
+  }
+
+  Future<void> _carregarAntigas() async {
+    if (_carregandoAntigas || !_maisAntigas || _mensagens.isEmpty) return;
+    _carregandoAntigas = true;
+    try {
+      final antes = _mensagens.first['seq'] as int;
+      final altura = _rolagem.hasClients ? _rolagem.position.maxScrollExtent : 0.0;
+      final p = await _chat.antigas(antes);
+      if (!mounted) return;
+      setState(() {
+        _mensagens = [...p.mensagens, ..._mensagens];
+        _maisAntigas = p.maisAntigas;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_rolagem.hasClients) _rolagem.jumpTo(_rolagem.position.maxScrollExtent - altura + 41);
+      });
+    } catch (_) {
+      // tenta quando o usuário rolar de novo
+    } finally {
+      _carregandoAntigas = false;
+    }
   }
 
   @override
@@ -46,24 +181,31 @@ class _TelaChatPersonalState extends State<TelaChatPersonal> {
     super.dispose();
   }
 
-  Future<void> _atualizar() async {
+  Future<void> _atualizar({bool primeira = false}) async {
     if (_atualizando) return;
     _atualizando = true;
     try {
-      final r = await ServicoAutomatico.chamar('GET', '/chat', null);
-      if (!mounted || r is! Map) return;
+      final PaginaChat p;
+      if (primeira || _mensagens.isEmpty) {
+        p = await _chat.recentes();
+      } else {
+        p = await _chat.novas(_mensagens.last['seq'] as int);
+      }
+      if (!mounted) return;
       setState(() {
-        _mensagens = [
-          for (final m in (r['mensagens'] as List? ?? const []))
-            if (m is Map) Map<String, dynamic>.from(m),
-        ];
-        _agente = '${r['agente']}';
+        if (primeira || _mensagens.isEmpty) {
+          _mensagens = p.mensagens;
+          _maisAntigas = p.maisAntigas;
+        } else {
+          final ids = {for (final m in _mensagens) m['id']};
+          _mensagens = [..._mensagens, for (final m in p.mensagens) if (!ids.contains(m['id'])) m];
+        }
+        _agente = p.agente;
         _erro = null;
       });
+      _agendarAcompanhamento();
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_rolagem.hasClients) {
-          _rolagem.jumpTo(_rolagem.position.maxScrollExtent);
-        }
+        if (_rolagem.hasClients && primeira) _rolagem.jumpTo(_rolagem.position.maxScrollExtent);
       });
     } catch (e) {
       if (mounted) setState(() => _erro = e.toString().replaceFirst('Exception: ', ''));
@@ -86,9 +228,12 @@ class _TelaChatPersonalState extends State<TelaChatPersonal> {
       // Garante que o servidor já viu os treinos mais recentes antes de responder.
       await ServicoAutomatico.sincronizar(forcar: true);
       final ate = await ServicoAutomatico.dadosDesatualizadosAte();
-      await ServicoAutomatico.chamar('POST', '/chat', {'id': _novoId(), 'mensagem': t});
+      await _chat.enviar(_novoId(), t);
       _texto.clear();
       await _atualizar();
+      if (_rolagem.hasClients) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _rolagem.jumpTo(_rolagem.position.maxScrollExtent));
+      }
       if (ate != null && mounted) {
         setState(() => _erro =
             'Não consegui enviar seus treinos mais recentes. O Personal '
@@ -192,7 +337,7 @@ class _Balao extends StatelessWidget {
   Widget build(BuildContext context) {
     final meu = m['papel'] == 'usuario';
     final estado = '${m['estado']}';
-    final texto = estado == 'processando' ? 'Pensando…' : '${m['texto']}';
+    final texto = estado == 'processando' ? 'Pensando…' : ClienteChat.limpar(m['texto']);
     return Align(
       alignment: meu ? Alignment.centerRight : Alignment.centerLeft,
       child: Container(

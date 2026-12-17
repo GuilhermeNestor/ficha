@@ -1355,11 +1355,25 @@ class ValidacaoIA {
     return v.toDouble();
   }
 
+  /// Chaves que significariam "a IA aplicou/mudou a ficha sozinha": nunca aceitas (igual a validar.js).
+  static const _chavesAplicacao = [
+    'aplicar', 'aplicado', 'aplicada', 'autoAplicar', 'aplicarAgora', 'aplicadoAutomaticamente',
+  ];
+
+  static void _recusarAplicacao(Map m) {
+    for (final k in _chavesAplicacao) {
+      if (m.containsKey(k)) {
+        throw RespostaInvalida('a IA não pode aplicar alterações: só sugerir (o usuário aceita no app).');
+      }
+    }
+  }
+
   /// Valida e devolve uma cópia só com os campos conhecidos.
   /// Lança [RespostaInvalida] se algo estiver fora do contrato.
   static _J validarResposta(dynamic bruta, _J pedido) {
     if (bruta is! Map) throw RespostaInvalida('formato inesperado.');
     final r = Map<String, dynamic>.from(bruta);
+    _recusarAplicacao(r);
 
     if (r['versao'] != 1) throw RespostaInvalida('versão não suportada.');
     if (r['avaliacaoId'] != pedido['avaliacaoId']) {
@@ -1470,6 +1484,7 @@ class ValidacaoIA {
 
   static _J _sugestao(_J s, Set<String> ids, Set<String> sessoes,
       Map<String, Map> exercicios, _Contexto ctx) {
+    _recusarAplicacao(s);
     final id = _texto(s['id'], 'id da sugestão', 40);
     if (!ids.add(id)) throw RespostaInvalida('id de sugestão repetido.');
 

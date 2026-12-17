@@ -5,7 +5,9 @@ import 'dart:math';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'ajustes_sql.dart';
 import 'ia_nucleo.dart';
+import 'sincronia.dart' show hashesDosRegistros;
 
 typedef Json = Map<String, dynamic>;
 
@@ -155,7 +157,7 @@ num? _numeroValidado(dynamic v, String campo, num min, num max,
   return double.parse(n.toStringAsFixed(1));
 }
 
-class Banco {
+class Banco implements AjustesSql {
   Banco._();
 
   static final Banco instancia = Banco._();
@@ -176,7 +178,7 @@ class Banco {
 
     return openDatabase(
       join(pasta, 'ficha_treino.db'),
-      version: 6,
+      version: 7,
       // Migração incremental: só cria o que falta (CREATE TABLE IF NOT EXISTS).
       // Fichas, resultados, medidas, perfil e fotos não são tocados.
       onUpgrade: (db, antiga, nova) async {
@@ -186,6 +188,7 @@ class Banco {
         await _criarVersoesFicha(db);
         await _criarSyncIA(db);
         await _criarGravacoes(db);
+        await _criarSincronia(db); // v7
       },
       onCreate: (db, version) async {
         await _criarMedidas(db);
@@ -233,8 +236,21 @@ class Banco {
         await _criarVersoesFicha(db);
         await _criarSyncIA(db);
         await _criarGravacoes(db);
+        await _criarSincronia(db);
       },
     );
+  }
+
+  /// v7 (incremental, só CREATE IF NOT EXISTS): conflitos de ficha devolvidos pelo servidor e registros
+  /// rejeitados por ele (com o motivo). Nada existente é alterado ou apagado.
+  Future<void> _criarSincronia(DatabaseExecutor db) async {
+    await db.execute('''CREATE TABLE IF NOT EXISTS conflitos_ia (
+      id TEXT PRIMARY KEY, tipo TEXT NOT NULL, hash_servidor TEXT NOT NULL, hash_enviado TEXT NOT NULL,
+      detectado_em INTEGER NOT NULL, decisao TEXT, resolvido_em INTEGER
+    )''');
+    await db.execute('''CREATE TABLE IF NOT EXISTS sync_rejeitados (
+      chave TEXT PRIMARY KEY, tipo TEXT NOT NULL, id TEXT NOT NULL, motivo TEXT NOT NULL, em INTEGER NOT NULL
+    )''');
   }
 
   /// Gravações de sensor recebidas do relógio (rotulagem de repetições).
@@ -452,6 +468,155 @@ class Banco {
     final r = await db.rawQuery('SELECT MAX(inicio) AS m FROM resultados');
     final v = r.isEmpty ? null : r.first['m'];
     return v is int ? v : null;
+  }
+
+  // ---------- Sincronização (v7): hashes, conflitos, rejeitados ----------
+
+  /// Hash canônico (igual ao do servidor) de cada registro local, por tipo.
+  Future<Map<String, Map<String, String>>> hashesLocais() async {
+    final medidas = (await ajuste('ia_compartilhar_medidas')) != '0'
+        ? [for (final m in await listarMedidas()) Json.from(m)]
+        : <Json>[];
+    final versoes = <Json>[];
+    (await listarVersoesFichas()).forEach((fichaId, lista) {
+      for (final v in lista) {
+        versoes.add({'fichaId': fichaId, 'desde': v['desde'], 'ficha': v['ficha']});
+      }
+    });
+    return hashesDosRegistros(
+      sessoes: [for (final r in await listarResultados()) Json.from(r)],
+      versoes: versoes,
+      medidas: medidas,
+      sugestoes: [
+        for (final g in await listarSugestoes())
+          {'id': g['chave'], 'estado': g['estado'], 'decididoEm': g['decidido'], 'acao': g['acao']},
+      ],
+    );
+  }
+
+  /// Chaves ("sessao:ID", "versao:ID", "sugestao:ID", "medida:ID") que o servidor não tem igual: vão de novo.
+  Future<void> invalidar(List<String> chaves) async {
+    if (chaves.isEmpty) return;
+    final db = await database;
+    await db.transaction((tx) async {
+      for (final c in chaves) {
+        await tx.delete('sync_ia', where: 'chave = ?', whereArgs: [c.startsWith('medida:') ? 'resto' : c]);
+      }
+    });
+  }
+
+  Future<Map<String, int>> enviadosPorTipo() async {
+    final db = await database;
+    Future<int> n(String prefixo) async => Sqflite.firstIntValue(
+            await db.rawQuery("SELECT COUNT(*) FROM sync_ia WHERE chave LIKE ?", ['$prefixo:%'])) ??
+        0;
+    final restoEnviado = (await db.query('sync_ia', where: "chave = 'resto'")).isNotEmpty;
+    final medidas = restoEnviado && (await ajuste('ia_compartilhar_medidas')) != '0' ? (await listarMedidas()).length : 0;
+    return {'sessoes': await n('sessao'), 'versoes': await n('versao'), 'sugestoes': await n('sugestao'), 'medidas': medidas};
+  }
+
+  Future<int> totalSessoes() async {
+    final db = await database;
+    return Sqflite.firstIntValue(await db.rawQuery('SELECT COUNT(*) FROM resultados')) ?? 0;
+  }
+
+  /// Guarda os conflitos devolvidos pelo servidor. Um conflito já decidido pelo usuário não é reaberto.
+  Future<void> guardarConflitos(List<Json> conflitos) async {
+    final db = await database;
+    await db.transaction((tx) async {
+      for (final c in conflitos) {
+        final id = '${c['id']}';
+        final ex = await tx.query('conflitos_ia', where: 'id = ?', whereArgs: [id]);
+        if (ex.isNotEmpty && ex.first['resolvido_em'] != null) continue;
+        await tx.insert(
+          'conflitos_ia',
+          {
+            'id': id, 'tipo': '${c['tipo']}', 'hash_servidor': '${c['hashServidor']}', 'hash_enviado': '${c['hashEnviado']}',
+            'detectado_em': c['detectadoEm'] is int ? c['detectadoEm'] : relogio(),
+            'decisao': ex.isEmpty ? null : ex.first['decisao'], 'resolvido_em': null,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    });
+  }
+
+  Future<List<Json>> conflitosAbertos() async {
+    final db = await database;
+    return [
+      for (final l in await db.query('conflitos_ia', where: 'resolvido_em IS NULL', orderBy: 'detectado_em'))
+        {'id': l['id'], 'tipo': l['tipo'], 'decisao': l['decisao'], 'detectadoEm': l['detectado_em']},
+    ];
+  }
+
+  /// O usuário escolheu o que fazer com o conflito. Nada é decidido sozinho.
+  Future<void> decidirConflito(String id, String decisao) async {
+    if (decisao != 'usar_enviado' && decisao != 'manter_servidor') throw ArgumentError('decisão inválida');
+    final db = await database;
+    await db.update('conflitos_ia', {'decisao': decisao}, where: 'id = ? AND resolvido_em IS NULL', whereArgs: [id]);
+    await definirAjuste('ia_auto_pendente', '1');
+  }
+
+  Future<Map<String, String>> decisoesDeConflito() async {
+    final db = await database;
+    return {
+      for (final l in await db.query('conflitos_ia', where: 'resolvido_em IS NULL AND decisao IS NOT NULL'))
+        l['id'] as String: l['decisao'] as String,
+    };
+  }
+
+  Future<void> conflitoResolvido(String id) async {
+    final db = await database;
+    await db.update('conflitos_ia', {'resolvido_em': relogio()}, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> guardarRejeitados(List<Json> rejeitados) async {
+    final db = await database;
+    await db.transaction((tx) async {
+      for (final r in rejeitados) {
+        await tx.insert(
+          'sync_rejeitados',
+          {'chave': '${r['tipo']}:${r['id']}', 'tipo': '${r['tipo']}', 'id': '${r['id']}', 'motivo': '${r['motivo']}', 'em': relogio()},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+    });
+  }
+
+  Future<List<Json>> rejeitadosRecentes({int limite = 20}) async {
+    final db = await database;
+    return [
+      for (final l in await db.query('sync_rejeitados', orderBy: 'em DESC', limit: limite))
+        {'tipo': l['tipo'], 'id': l['id'], 'motivo': l['motivo']},
+    ];
+  }
+
+  /// Fichas que têm versão guardada e treinos recentes mas sumiram da lista (ex.: restauração parcial).
+  /// Só LISTA: restaurar é uma escolha do usuário ([recuperarFicha]).
+  Future<List<Json>> fichasAusentes() async {
+    final db = await database;
+    final presentes = {for (final l in await db.query('fichas', columns: ['id'])) l['id'] as String};
+    final usadas = <String>{};
+    for (final r in await listarResultados(desdeMs: relogio() - 120 * 86400000)) {
+      usadas.add('${r['fichaId']}');
+    }
+    final r = <Json>[];
+    (await listarVersoesFichas()).forEach((id, lista) {
+      if (presentes.contains(id) || !usadas.contains(id) || lista.isEmpty) return;
+      final f = lista.last['ficha'] as Map;
+      r.add({'id': id, 'nome': '${f['nome']}', 'desde': lista.last['desde']});
+    });
+    return r;
+  }
+
+  /// Recria a ficha ausente a partir da ÚLTIMA versão guardada (nunca sobrescreve uma ficha existente).
+  Future<bool> recuperarFicha(String id) async {
+    final db = await database;
+    if ((await db.query('fichas', where: 'id = ?', whereArgs: [id])).isNotEmpty) return false;
+    final v = (await listarVersoesFichas())[id];
+    if (v == null || v.isEmpty) return false;
+    await salvarFicha(Json.from(v.last['ficha'] as Map));
+    return true;
   }
 
   /// Esquece o que foi enviado: o próximo envio manda TUDO de novo
@@ -897,12 +1062,14 @@ class Banco {
 
   // ---------- Ajustes simples (chave/valor em texto) ----------
 
+  @override
   Future<String?> ajuste(String chave) async {
     final db = await database;
     final l = await db.query('ia_ajustes', where: 'chave = ?', whereArgs: [chave]);
     return l.isEmpty ? null : l.first['valor'] as String;
   }
 
+  @override
   Future<void> definirAjuste(String chave, String? valor) async {
     final db = await database;
     if (valor == null || valor.isEmpty) {

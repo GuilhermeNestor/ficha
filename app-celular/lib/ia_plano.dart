@@ -1,6 +1,8 @@
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 
 import 'banco.dart';
+import 'credenciais.dart';
 import 'ia_api.dart';
 import 'ia_auto.dart';
 import 'ia_nucleo.dart';
@@ -469,6 +471,14 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
   bool _http = false;
   bool _auto = true;
   bool _medidas = true;
+  bool _historico = true; // consentimento: enviar o histórico de treino
+  bool _restricoes = false; // consentimento: enviar restrições informadas
+  bool _tokenGuardado = false;
+  String? _origemSalva;
+  String? _tokenId;
+  List<Json> _conflitos = const [];
+  List<Json> _ausentes = const [];
+  List<Json> _rejeitados = const [];
   bool _testando = false;
   Json _estadoAuto = const {};
   int _semanas = 6;
@@ -494,11 +504,16 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
     try {
       final b = Banco.instancia;
       final url = await b.ajuste('ia_url');
-      final token = await b.ajuste('ia_token');
+      final cred = await Credenciais.servidor();
       final prov = await b.ajuste('ia_provedor');
       final semanas = await b.semanasLembreteRevisao();
       final auto = (await b.ajuste('ia_auto')) != '0';
       final medidas = (await b.ajuste('ia_compartilhar_medidas')) != '0';
+      final historico = (await b.ajuste('ia_consent_historico')) != '0';
+      final restricoes = (await b.ajuste('ia_consent_restricoes')) == '1';
+      final conflitos = await b.conflitosAbertos();
+      final ausentes = await b.fichasAusentes();
+      final rejeitados = await b.rejeitadosRecentes(limite: 5);
       final estadoAuto = (prov == 'http' && url != null && url.isNotEmpty)
           ? await ServicoAutomatico.estado()
           : <String, Object?>{};
@@ -506,9 +521,17 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
       setState(() {
         _auto = auto;
         _medidas = medidas;
+        _historico = historico;
+        _restricoes = restricoes;
+        _conflitos = conflitos;
+        _ausentes = ausentes;
+        _rejeitados = rejeitados;
         _estadoAuto = estadoAuto;
         _url.text = url ?? '';
-        _token.text = token ?? '';
+        _tokenGuardado = cred != null;
+        _origemSalva = cred?.origem;
+        _tokenId = cred?.tokenId;
+        _token.clear(); // o token nunca volta para a tela
         _http = prov == 'http';
         _semanas = semanas;
         _carregando = false;
@@ -522,6 +545,30 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
     }
   }
 
+  /// Grava URL+token no armazenamento seguro. Trocar de servidor apaga o token anterior: exige um novo.
+  Future<String?> _gravarToken() async {
+    final url = _url.text.trim();
+    final novo = _token.text.trim();
+    try {
+      if (novo.isNotEmpty) {
+        await Credenciais.salvarServidor(url, novo, permitirHttpLocal: kDebugMode);
+        _token.clear();
+        _tokenGuardado = true;
+        _origemSalva = origemDe(url);
+        _tokenId = tokenIdDe(novo) ?? 'legado';
+        return null;
+      }
+      if (await Credenciais.urlAlterada(url)) {
+        _tokenGuardado = false;
+        return 'O servidor mudou: informe o token do novo servidor.';
+      }
+      if (!_tokenGuardado) return Credenciais.keystoreIndisponivel ? 'Armazenamento seguro do celular indisponível.' : 'Informe o token de acesso.';
+      return null;
+    } on ArgumentError catch (e) {
+      return e.message.toString();
+    }
+  }
+
   Future<void> _salvar() async {
     if (_salvando) return;
 
@@ -529,6 +576,11 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
       final erro = validarUrlIA(_url.text);
       if (erro != null) {
         setState(() => _erro = erro);
+        return;
+      }
+      final erroToken = await _gravarToken();
+      if (erroToken != null) {
+        setState(() => _erro = erroToken);
         return;
       }
     }
@@ -541,13 +593,22 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
       final b = Banco.instancia;
       await b.definirAjuste('ia_provedor', _http ? 'http' : 'simulado');
       await b.definirAjuste('ia_url', _url.text.trim());
-      await b.definirAjuste('ia_token', _token.text.trim());
       await b.definirAjuste('ia_lembrete_semanas', '$_semanas');
-      await b.definirAjuste('ia_auto', _auto ? '1' : '0');
-      final antesMedidas = (await b.ajuste('ia_compartilhar_medidas')) != '0';
+      // Consentimentos independentes. Revogar faz o servidor apagar só aquele tipo.
+      final antes = [
+        (await b.ajuste('ia_consent_historico')) != '0',
+        (await b.ajuste('ia_compartilhar_medidas')) != '0',
+        (await b.ajuste('ia_consent_restricoes')) == '1',
+        (await b.ajuste('ia_auto')) != '0',
+      ];
+      await b.definirAjuste('ia_consent_historico', _historico ? '1' : '0');
       await b.definirAjuste('ia_compartilhar_medidas', _medidas ? '1' : '0');
-      if (antesMedidas != _medidas) await ServicoAutomatico.marcarPendente();
-      if (_http) ServicoAutomatico.sincronizarConfig();
+      await b.definirAjuste('ia_consent_restricoes', _restricoes ? '1' : '0');
+      await b.definirAjuste('ia_auto', _auto ? '1' : '0');
+      final mudou = antes[0] != _historico || antes[1] != _medidas || antes[2] != _restricoes || antes[3] != _auto;
+      if (antes[1] != _medidas) await ServicoAutomatico.marcarPendente();
+      if (mudou) await ServicoAutomatico.marcarConfigPendente();
+      if (_http) ServicoAutomatico.sincronizarConfig(forcar: mudou);
       if (_http && _auto) ServicoAutomatico.sincronizar(forcar: true);
       if (!mounted) return;
       _aviso(context, 'Ajustes salvos.');
@@ -568,7 +629,8 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
       final b = Banco.instancia;
       await b.definirAjuste('ia_provedor', _http ? 'http' : 'simulado');
       await b.definirAjuste('ia_url', _url.text.trim());
-      await b.definirAjuste('ia_token', _token.text.trim());
+      final erroToken = await _gravarToken();
+      if (erroToken != null) throw Exception(erroToken);
       await ServicoAutomatico.analisarAgora();
       if (!mounted) return;
       _aviso(context,
@@ -579,6 +641,59 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
     } finally {
       if (mounted) setState(() => _testando = false);
     }
+  }
+
+  Widget _cartaoConflito(Json c) {
+    final partes = '${c['id']}'.split(':');
+    return CartaoVisual(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('A ficha ${partes.first} tem a mesma revisão aqui e no servidor, com conteúdo diferente.',
+              style: const TextStyle(fontSize: 13)),
+          const SizedBox(height: 4),
+          Text(c['decisao'] == null ? 'Nada foi sobrescrito. Escolha qual vale:' : 'Escolha feita; vai no próximo envio.',
+              style: const TextStyle(color: Colors.white54, fontSize: 12)),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, children: [
+            OutlinedButton(
+              onPressed: () => _decidir('${c['id']}', 'usar_enviado'),
+              child: const Text('Usar a do app'),
+            ),
+            OutlinedButton(
+              onPressed: () => _decidir('${c['id']}', 'manter_servidor'),
+              child: const Text('Manter a do servidor'),
+            ),
+          ]),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _decidir(String id, String decisao) async {
+    await Banco.instancia.decidirConflito(id, decisao);
+    ServicoAutomatico.sincronizar(forcar: true);
+    await _carregar();
+  }
+
+  Widget _cartaoAusente(Json f) {
+    return CartaoVisual(
+      child: Row(
+        children: [
+          Expanded(
+            child: Text('"${f['nome']}" tem treinos recentes mas sumiu da lista de fichas.', style: const TextStyle(fontSize: 13)),
+          ),
+          OutlinedButton(
+            onPressed: () async {
+              final ok = await Banco.instancia.recuperarFicha('${f['id']}');
+              if (mounted) _aviso(context, ok ? 'Ficha restaurada da última versão guardada.' : 'Não foi possível restaurar.');
+              await _carregar();
+            },
+            child: const Text('Restaurar'),
+          ),
+        ],
+      ),
+    );
   }
 
   String _quando(Object? iso) {
@@ -634,6 +749,14 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
                           TextField(
                             controller: _url,
                             keyboardType: TextInputType.url,
+                            onChanged: (v) {
+                              final o = origemDe(v);
+                              if (_tokenGuardado && o != _origemSalva) {
+                                setState(() { _tokenGuardado = false; _token.clear(); });
+                              } else if (!_tokenGuardado && o == _origemSalva && _origemSalva != null) {
+                                setState(() => _tokenGuardado = true);
+                              }
+                            },
                             decoration: const InputDecoration(
                               labelText: 'URL da API (https://...)',
                             ),
@@ -644,6 +767,7 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
                             obscureText: !_verToken,
                             decoration: InputDecoration(
                               labelText: 'Token de acesso',
+                              hintText: _tokenGuardado ? 'Token guardado neste celular (deixe em branco para manter)' : 'fpapp_...',
                               suffixIcon: IconButton(
                                 onPressed: () =>
                                     setState(() => _verToken = !_verToken),
@@ -654,9 +778,10 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
                             ),
                           ),
                           const SizedBox(height: 6),
-                          const Text(
-                            'Este token do seu servidor fica guardado só '
-                            'neste celular.',
+                          Text(
+                            _tokenGuardado && _tokenId == 'legado'
+                                ? 'Token antigo. Gere um token novo (fpapp_...) no servidor e cole aqui.'
+                                : 'Este token fica no cofre do celular (Keystore), vinculado a este servidor. Se você trocar a URL, ele é apagado.',
                             style: TextStyle(
                                 color: Colors.white38, fontSize: 12),
                           ),
@@ -666,35 +791,55 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
                   ),
                   if (_http) ...[
                     const SizedBox(height: 22),
-                    tituloVisual(context, 'Análise automática'),
+                    tituloVisual(context, 'O que o servidor pode usar'),
                     CartaoVisual(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           SwitchListTile(
                             contentPadding: EdgeInsets.zero,
+                            value: _historico,
+                            onChanged: (v) => setState(() => _historico = v),
+                            title: const Text('Histórico de treino'),
+                            subtitle: const Text(
+                              'Treinos, séries, cargas, esforço e versões das fichas (sem nome, saúde nem fotos). '
+                              'Necessário para o chat e para a análise. Desligando, o servidor apaga o que tinha.',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            value: _medidas,
+                            onChanged: (v) => setState(() => _medidas = v),
+                            title: const Text('Medidas corporais'),
+                            subtitle: const Text(
+                              'Peso, gordura e cintura (só números e datas). Desligando, o servidor apaga as medidas que já tinha.',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            value: _restricoes,
+                            onChanged: (v) => setState(() => _restricoes = v),
+                            title: const Text('Restrições informadas'),
+                            subtitle: const Text(
+                              'Rótulos curtos (por exemplo "joelho") para a IA evitar sobrecarga. Desligado por padrão. '
+                              'A IA não diagnostica nem trata.',
+                              style: TextStyle(fontSize: 12),
+                            ),
+                          ),
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
                             value: _auto,
                             onChanged: (v) => setState(() => _auto = v),
-                            title: const Text('Analisar sozinha toda semana'),
+                            title: const Text('Avaliação semanal automática'),
                             subtitle: const Text(
-                              'O app envia o histórico dos seus treinos (sem '
-                              'nome, saúde nem fotos). O servidor calcula, analisa '
-                              'e avisa; a ficha só muda se você aceitar.',
+                              'Todo domingo o servidor analisa todas as fichas juntas e avisa. A ficha só muda se você aceitar. '
+                              'Independe dos outros três.',
                               style: TextStyle(fontSize: 12),
                             ),
                           ),
                           if (_auto) ...[
-                            SwitchListTile(
-                              contentPadding: EdgeInsets.zero,
-                              value: _medidas,
-                              onChanged: (v) => setState(() => _medidas = v),
-                              title: const Text('Incluir medidas corporais'),
-                              subtitle: const Text(
-                                'Peso, gordura e cintura (só números e datas). '
-                                'Desligando, o servidor apaga as medidas que já tinha.',
-                                style: TextStyle(fontSize: 12),
-                              ),
-                            ),
                             const SizedBox(height: 6),
                             Text(
                               'Próxima análise: ${_quando(_estadoAuto['proximaAnalise'])}',
@@ -710,6 +855,26 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
                         ],
                       ),
                     ),
+                    if (_conflitos.isNotEmpty) ...[
+                      const SizedBox(height: 22),
+                      tituloVisual(context, 'Fichas em conflito'),
+                      for (final c in _conflitos) _cartaoConflito(c),
+                    ],
+                    if (_ausentes.isNotEmpty) ...[
+                      const SizedBox(height: 22),
+                      tituloVisual(context, 'Fichas ausentes'),
+                      for (final f in _ausentes) _cartaoAusente(f),
+                    ],
+                    if (_rejeitados.isNotEmpty) ...[
+                      const SizedBox(height: 22),
+                      tituloVisual(context, 'Recusados pelo servidor'),
+                      CartaoVisual(
+                        child: Text(
+                          [for (final r in _rejeitados) '${r['tipo']}: ${r['motivo']}'].join('\n'),
+                          style: const TextStyle(color: Colors.white70, fontSize: 12),
+                        ),
+                      ),
+                    ],
                   ],
                   const SizedBox(height: 22),
                   tituloVisual(context, 'Lembrete de revisão'),

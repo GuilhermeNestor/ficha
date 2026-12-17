@@ -2,7 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
+
 import 'banco.dart';
+import 'credenciais.dart';
 import 'ia_nucleo.dart';
 
 // Cliente do Personal IA: Flutter -> API própria (HTTPS) -> Hermes.
@@ -42,35 +45,22 @@ class ProvedorSimuladoLocal implements ProvedorIA {
   }
 }
 
-/// Só HTTPS. HTTP puro apenas para teste local (localhost / emulador).
-String? validarUrlIA(String url) {
+/// Só HTTPS (SEGURANCA.md §3.5). HTTP puro apenas para localhost/emulador em modo debug
+/// (ou quando o teste pede explicitamente). Rede local e IPs privados não são mais aceitos.
+String? validarUrlIA(String url, {bool? permitirHttpLocal}) {
   final u = Uri.tryParse(url.trim());
   if (u == null || !u.hasScheme || u.host.isEmpty) return 'URL inválida.';
   if (u.scheme == 'https') return null;
   const locais = ['localhost', '127.0.0.1', '10.0.2.2'];
-  if (u.scheme == 'http' && (locais.contains(u.host) || _redeLocal(u.host))) {
-    return null;
-  }
-  return 'Use uma URL https:// (http só para localhost ou IP da rede local).';
-}
-
-/// IP privado (10.x, 192.168.x, 172.16-31.x): rede de casa. Sem criptografia:
-/// só use no seu Wi-Fi de confiança.
-bool _redeLocal(String host) {
-  final p = host.split('.');
-  if (p.length != 4) return false;
-  final n = p.map(int.tryParse).toList();
-  if (n.any((x) => x == null || x < 0 || x > 255)) return false;
-  return n[0] == 10 ||
-      (n[0] == 192 && n[1] == 168) ||
-      (n[0] == 172 && n[1]! >= 16 && n[1]! <= 31);
+  if (u.scheme == 'http' && (permitirHttpLocal ?? kDebugMode) && locais.contains(u.host)) return null;
+  return 'Use uma URL https:// (o endereço do seu servidor no Tailscale).';
 }
 
 class ProvedorHttp implements ProvedorIA {
-  ProvedorHttp(this.url, this.token);
+  ProvedorHttp(this.url, this.credencial);
 
   final String url;
-  final String? token;
+  final CredencialServidor? credencial;
 
   @override
   String get nome => 'Hermes (${Uri.parse(url).host})';
@@ -91,9 +81,11 @@ class ProvedorHttp implements ProvedorIA {
       req.headers.contentType = ContentType.json;
       // A mesma chave em novas tentativas evita cobrança em dobro.
       req.headers.set('Idempotency-Key', pedido['avaliacaoId'] as String);
-      if (token != null && token!.isNotEmpty) {
-        req.headers.set('Authorization', 'Bearer $token');
-      }
+      // O token só vai para a origem a que pertence (Credenciais). Sem credencial: não envia nada.
+      final cab = Credenciais.cabecalhos(Uri.parse(url.trim()), credencial);
+      if (cab.isEmpty) throw ErroIA('Informe o token deste servidor nos ajustes.');
+      cab.forEach(req.headers.set);
+      req.followRedirects = false;
       req.write(jsonEncode(pedido));
 
       final resp = await req.close().timeout(const Duration(seconds: 90));
@@ -111,6 +103,8 @@ class ProvedorHttp implements ProvedorIA {
         case 401:
         case 403:
           throw ErroIA('Acesso negado pelo servidor. Confira o token.');
+        case 502:
+          throw ErroIA('A IA está indisponível no servidor agora. Tente de novo mais tarde (nenhuma avaliação simulada foi gerada).');
         case 409:
           throw ErroIA('Essa avaliação ainda está sendo processada. Tente em instantes.');
         case 429:
@@ -122,7 +116,10 @@ class ProvedorHttp implements ProvedorIA {
           throw ErroIA('O servidor recusou o pedido (${resp.statusCode}).');
       }
 
-      return jsonDecode(utf8.decode(bytes));
+      final r = jsonDecode(utf8.decode(bytes));
+      // Resposta simulada (servidor em modo demonstração) é sempre marcada como DEMONSTRAÇÃO no app.
+      if (r is Map && r['simulada'] == true) r['demonstracao'] = true;
+      return r;
     } on ErroIA {
       rethrow;
     } on SocketException {
@@ -150,7 +147,7 @@ class ServicoIA {
     if ((await b.ajuste('ia_provedor')) == 'http' &&
         url != null &&
         url.isNotEmpty) {
-      return ProvedorHttp(url, await b.ajuste('ia_token'));
+      return ProvedorHttp(url, await Credenciais.servidor());
     }
     return ProvedorSimuladoLocal();
   }
@@ -224,7 +221,7 @@ class ServicoIA {
       try {
         final bruta = await provedor.avaliar(pedido);
         final valida = ValidacaoIA.validarResposta(bruta, pedido);
-        if (provedor.demonstracao) valida['demonstracao'] = true;
+        if (provedor.demonstracao || (bruta is Map && bruta['simulada'] == true)) valida['demonstracao'] = true;
         await banco.concluirAvaliacao(id, valida);
       } on RespostaInvalida catch (e) {
         await banco.falharAvaliacao(id, e.toString());
