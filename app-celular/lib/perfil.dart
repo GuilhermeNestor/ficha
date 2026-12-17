@@ -13,6 +13,7 @@ String _data(DateTime d) =>
 class _Cartao extends StatelessWidget {
   const _Cartao({
     required this.child,
+    // ignore: unused_element_parameter
     this.padding = const EdgeInsets.all(18),
     this.destaque = false,
   });

@@ -11,7 +11,7 @@ Atualize este arquivo ao fim de cada etapa. Outra sessão deve conseguir continu
 | 1 Análise, versionamento, plano | coordenador | concluída |
 | 2 Requisitos e contratos de segurança | fp-security | concluída (SEGURANCA.md; aguarda revisão do coordenador) |
 | 3a Servidor: rotas, sync, memória do Hermes | fp-developer | concluída (npm test 93/93; Flutter = 3b pendente) |
-| 3b Flutter (contratos da 3a, Credenciais, chat, backup) | fp-developer | pendente |
+| 3b Flutter (contratos da 3a, Credenciais, chat, conectividade) | fp-developer | concluída no código (analyze limpo, flutter test 57/57); falta aparelho real. Backup/ponte = Fase 4 |
 | 4 Componentes críticos de segurança | fp-security | pendente |
 | 5 Integração e testes funcionais | fp-developer | pendente |
 | 6 Auditoria de segurança | fp-security | pendente |
@@ -60,6 +60,24 @@ decide com `resolverConflitos`); `medidasAutorizadas:true` legado não desfaz re
 senão `iniciarCaptura`); limites de taxa/falhas de login da tabela §3.3 não aplicados (auth.js); `mcp.js` ainda não limita 20 chamadas/execução; `tools/list` tem 11 ferramentas (SEGURANCA §3.10 dizia 4: atualizar).
 **Testes reais (Windows):** `npm test` 93/93 (14 agente + 55 app + 24 fase3); `node e2e/semanal_e2e.js` ok. Nenhuma chamada paga; Linux não executado.
 
+## Fase 3b — Flutter (concluída no código; não commitada)
+
+**Dependências:** `share_plus ^12.0.2` (a ^13 exige win32 incompatível com `file_picker`), `file_picker` resolve em 11.0.3 (`FilePicker.pickFiles`, sem `.platform`), `flutter_secure_storage ^10.3.4`.
+`analysis_options.yaml`: exclui `teste_dart/` e `tool/` (scripts avulsos) e silencia 6 lints de estilo antigos (P3).
+**Novos:** `credenciais.dart` (token no Keystore ligado à ORIGEM; trocar a URL apaga o token; `migrarDoSqlite` idempotente, só apaga do SQLite depois de reler; Keystore falho = "não configurado", nunca volta ao SQLite),
+`ajustes_sql.dart`, `hash_canonico.dart` (SHA-256 e JSON canônico puros em Dart, iguais ao servidor: teste dourado gerado pelo próprio `historico.js`), `sincronia.dart` (motor testável: `Transporte`/`RepositorioSync` injetáveis),
+`transporte_http.dart` (HTTP real: token só para a origem certa, sem redirecionar, teto 4 MiB, 30 s), `repositorio_banco.dart`, `conectividade.dart` (estado, backoff, indicador, botão Tailscale).
+**Alterados:** `banco.dart` (v7), `ia_auto.dart` (usa o motor), `ia_api.dart` (https só; token via Credenciais; 502 e `simulada`), `ia_plano.dart` (4 consentimentos independentes, token no cofre, conflitos, fichas ausentes, recusados),
+`ia_nucleo.dart` (recusa chaves de "aplicado" no topo e em cada sugestão), `ia_chat.dart` (recentes, `antes`, acompanha por id, 8000 caracteres, texto puro), `main.dart` (migração antes de tudo, indicador, gatilhos), `perfil.dart` (só um ignore).
+**Migração v7 (só `CREATE TABLE IF NOT EXISTS`, nada apagado):** `conflitos_ia(id,tipo,hash_servidor,hash_enviado,detectado_em,decisao,resolvido_em)` e `sync_rejeitados(chave,tipo,id,motivo,em)`. Mesma rotina em `onCreate` e `onUpgrade`.
+**Contrato:** só o `confirmados` por registro vira "enviado"; `rejeitados` e `conflitos` ficam guardados e visíveis; conflito de ficha nunca sobrescreve (usuário escolhe `usar_enviado` ou `manter_servidor`, vai em `resolverConflitos`);
+`declarado` em todo envio; `/historico/estado` compara contagens e, se divergir (ou a cada 12 h), `?detalhe=1` reenvia só os ids com hash diferente; config com `baseRevisao` e 409 adota a efetiva; `simulada`/`aviso` da caixa marcam a avaliação.
+**Conectividade:** sincroniza ao abrir, ao voltar ao app, ao receber treino do relógio e ao recuperar conexão (debounce 2 s); falha = espera 5 s·2^n, teto 15 min, jitter ±20 %; usa `GET /status`; nunca chama a IA; treino offline intocado.
+**Testes reais (Windows):** `flutter analyze` sem problemas; `flutter test` 57/57 (credenciais 7, hash dourado 4, sincronia 18, conectividade 15, validador 7, widget 6 com o teste de URL atualizado para https-only). Servidor falso e modelo falso, nenhuma chamada paga.
+**Não executado:** `teste_dart/rodar_todos.sh` (precisa de `libsqlite3.so.0` do Linux; no Windows os 7 arquivos falham ao abrir o banco; compilam com as importações novas); migração v7 em SQLite real e telas em aparelho; Keystore real; botão Tailscale.
+**Pedidos à Fase 4:** (1) canal nativo `fp/tailscale` (`abrir`, argumento `pacote`) na MainActivity e `<queries><package android:name="com.tailscale.ipn"/></queries>` no manifest; sem eles o botão mostra "abra o Tailscale manualmente";
+(2) revisar `credenciais.dart` e o comportamento do `flutter_secure_storage` 10 no Android (Keystore, backup automático desligado para `fp.*`); (3) `ponte.dart` ainda usa token fixo e `backup.dart` não criptografa (`fp.ponte.v1` já reservada em `Credenciais`).
+
 ## Decisões técnicas
 
 1. Servidor oficial = ZIP `fp-servidor-ec2.zip` → `servidor/`. Hostname público trocado por
@@ -81,7 +99,8 @@ senão `iniciarCaptura`); limites de taxa/falhas de login da tabela §3.3 não a
 | servidor `npm test` (linha de base) | real | 69/69 |
 | servidor `e2e/semanal_e2e.js` | real | falhou (ambiente Windows) |
 | relógio `npm test` | real | 50/50 |
-| Flutter `pub get` / `analyze` / `test` | real | **falhou**: `share_plus ^13.3.1` incompatível com `file_picker <12` (win32). App nunca compilou após 14/12 → P1 |
+| Flutter `pub get` / `analyze` / `test` (linha de base) | real | **falhou**: `share_plus ^13.3.1` incompatível com `file_picker <12` (win32) → resolvido na 3b |
+| Flutter `pub get` / `analyze` / `test` (Fase 3b) | real | ok / sem problemas / 57 de 57 |
 
 Observação: `app-relogio/node_modules/` (107 arquivos) está versionado no Git — remover do índice (P3).
 

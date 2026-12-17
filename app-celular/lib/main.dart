@@ -5,6 +5,8 @@ import 'package:share_plus/share_plus.dart';
 
 import 'backup.dart';
 import 'banco.dart';
+import 'conectividade.dart';
+import 'credenciais.dart';
 import 'esforco.dart';
 import 'home_ia.dart';
 import 'ia_auto.dart';
@@ -18,8 +20,14 @@ const verde = Color(0xFFB6FF00);
 const fundo = Color(0xFF090B09);
 const superficie = Color(0xFF191C18);
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Antes de qualquer chamada de rede: o token sai do SQLite e vai para o cofre do Android (idempotente).
+  try {
+    await Credenciais.migrarDoSqlite(Banco.instancia);
+  } catch (_) {
+    // Falha do Keystore: o app abre sem servidor configurado (nunca grava o token de volta no SQLite).
+  }
   runApp(const MyApp());
 }
 
@@ -157,6 +165,7 @@ class _TelaInicialState extends State<TelaInicial>
 
     _recebidos = Ponte.instancia.resultadosRecebidos;
 
+    _conexao.pedir('abertura');
     _carregar();
     _iniciarPonte();
     _cicloIA();
@@ -200,6 +209,7 @@ class _TelaInicialState extends State<TelaInicial>
       // Treino novo chegou do relógio: marca pendente (fica salvo se faltar
       // internet) e tenta enviar o resumo atualizado.
       ServicoAutomatico.marcarPendente().then((_) async {
+        _conexao.pedir('treino_do_relogio');
         await ServicoAutomatico.sincronizar(forcar: true);
         if (mounted) setState(() => _iaTick++);
       });
@@ -208,11 +218,14 @@ class _TelaInicialState extends State<TelaInicial>
     }
   }
 
+  final Conectividade _conexao = Conectividade.criar();
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _iniciarPonte();
       _carregar();
+      _conexao.conexaoRecuperada(); // volta ao app: zera o recuo e tenta
       _cicloIA();
     }
   }
@@ -221,6 +234,7 @@ class _TelaInicialState extends State<TelaInicial>
   void dispose() {
     Ponte.instancia.removeListener(_atualizarPonte);
     WidgetsBinding.instance.removeObserver(this);
+    _conexao.dispose();
     super.dispose();
   }
 
@@ -361,7 +375,7 @@ class _TelaInicialState extends State<TelaInicial>
 
   Future<void> _restaurarBackup() async {
     try {
-      final escolha = await FilePicker.platform.pickFiles(type: FileType.any);
+      final escolha = await FilePicker.pickFiles(type: FileType.any);
       final caminho = escolha?.files.single.path;
       if (caminho == null) return;
       final m = await Backup.instancia.conferir(caminho);
@@ -420,6 +434,7 @@ class _TelaInicialState extends State<TelaInicial>
                           : 'Personal IA',
         ),
         actions: [
+          IndicadorServidor(conectividade: _conexao),
           if (_aba < 2)
             IconButton(
               tooltip: 'Atualizar',

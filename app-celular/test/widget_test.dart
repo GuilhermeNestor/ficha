@@ -40,10 +40,14 @@ void main() {
     expect(mesmaFicha(x, fichaDoRelogio(f(42.5))), isFalse);
   });
 
-  test('URL do Personal: só HTTPS fora da rede local', () {
+  test('URL do Personal: só HTTPS (http só local e explícito)', () {
     expect(validarUrlIA('https://fp.exemplo.com'), isNull);
-    expect(validarUrlIA('http://192.168.0.10:8080'), isNull);
+    expect(validarUrlIA('http://192.168.0.10:8080'), isNotNull);
     expect(validarUrlIA('http://fp.exemplo.com'), isNotNull);
+    expect(validarUrlIA('http://localhost:8080', permitirHttpLocal: false), isNotNull);
+    expect(validarUrlIA('http://localhost:8080', permitirHttpLocal: true), isNull);
+    expect(validarUrlIA('http://10.0.2.2:8080', permitirHttpLocal: true), isNull);
+    expect(validarUrlIA('ftp://x.com'), isNotNull);
     expect(validarUrlIA('lixo'), isNotNull);
   });
 
