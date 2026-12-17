@@ -95,7 +95,7 @@ export function calendario(fusoHoras) {
   return { dia, segunda };
 }
 
-function musculosDoExercicio(exId, nome, confirmados) {
+export function musculosDoExercicio(exId, nome, confirmados) {
   const confirmado = confirmados[exId];
   const padrao = MAPA_MUSCULOS[normalizarNome(nome)];
   if (confirmado != null && MUSCULOS_IA.has(confirmado)) {
