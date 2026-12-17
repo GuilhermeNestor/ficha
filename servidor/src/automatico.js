@@ -15,12 +15,18 @@ import { criarArmazem } from './armazem.js';
 import { validarPedido, Invalido } from './validar.js';
 import { ErroProvedor } from './hermes.js';
 import { verificarOrcamento } from './uso.js';
+import { chaveSemana, proximaOcorrencia, instanteDaSemana, deslocamentoMs } from './fuso.js';
 
 const DIA_MS = 86_400_000;
 const MIN_MS = 60_000;
 const MAX_TENTATIVAS = 3;
 const ESPERA_ENTRE_TENTATIVAS_MS = 30 * MIN_MS;
 const PROCESSANDO_EXPIRA_MS = 10 * MIN_MS; // processo que caiu no meio
+const ESPERA_DADOS_MS = 24 * 3600_000; // espera, no máximo, este tempo pelos treinos que o app declarou e ainda não chegaram
+// Texto de aviso SEMPRE genérico (S-12): nada de resumo, exercício, carga ou número.
+export const TEXTO_AVALIACAO_PRONTA = 'Sua avaliação semanal está pronta no app.';
+export const TEXTO_SINCRONIZAR = 'Abra o app para sincronizar seus treinos. A avaliação semanal espera por eles.';
+export const TEXTO_FALHA = 'Não consegui gerar a avaliação semanal desta vez. Abra o app para ver o estado.';
 
 export function criarAutomatico({ config, hermes, uso, log, notificar, historico, agora = Date.now }) {
   // relatorios[u]  = { "AAAA-MM-DD": { id, estado, tentativas, ... } }
@@ -28,24 +34,19 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
   const caixa = criarArmazem(config.arquivoCaixa || null, { itens: {} });
   const relatorios = () => base.dados.relatorios;
 
-  const local = (t = agora()) => new Date(t + config.fusoHoras * 3600_000);
-  const dataStr = (d) => d.toISOString().slice(0, 10);
+  // Agenda: domingo 18h no fuso IANA configurado (padrão do servidor, ajustável por usuário em /automatico/config).
+  const padrao = () => ({ diaSemana: config.agendaDia, hora: config.agendaHora, fuso: config.fusoIana ?? null });
+  const agendaDe = (usuario) => (usuario ? historico.configEfetiva(usuario, padrao()) : padrao());
+  const fusoDe = (usuario) => ({ fusoIana: agendaDe(usuario).fuso ?? null, fusoHoras: config.fusoHoras });
 
   /** Data (no fuso) da última ocorrência do horário agendado = chave da semana. */
-  function chaveAgenda(t = agora()) {
-    const d = local(t);
-    let atras = (d.getUTCDay() - config.agendaDia + 7) % 7;
-    if (atras === 0 && d.getUTCHours() < config.agendaHora) atras = 7;
-    return dataStr(new Date(d.getTime() - atras * DIA_MS));
+  function chaveAgenda(t = agora(), usuario = null) {
+    const c = agendaDe(usuario);
+    return chaveSemana(t, c, fusoDe(usuario));
   }
 
-  function proxima() {
-    const d = local();
-    let d2 = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), config.agendaHora));
-    while (d2.getUTCDay() !== config.agendaDia || d2.getTime() <= d.getTime()) {
-      d2 = new Date(d2.getTime() + DIA_MS);
-    }
-    return new Date(d2.getTime() - config.fusoHoras * 3600_000).toISOString();
+  function proxima(usuario = null) {
+    return new Date(proximaOcorrencia(agora(), agendaDe(usuario), fusoDe(usuario))).toISOString();
   }
 
   const idRelatorio = (usuario, semana) =>
@@ -57,22 +58,13 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
     const r = historico.receber(usuario, corpo, agora());
     if (primeiro) {
       // Primeiro envio: nada de análise surpresa agora; vale a partir da próxima agenda.
-      const semana = chaveAgenda();
+      const semana = chaveAgenda(agora(), usuario);
       (relatorios()[usuario] ??= {})[semana] ??= {
         id: idRelatorio(usuario, semana), estado: 'pulado', tentativas: 0, motivo: 'primeiro_envio',
       };
       base.salvar();
     }
-    return { recebido: true, ...r, proximaAnalise: proxima(), enviadoEm: historico.enviadoEm(usuario) };
-  }
-
-  function resumoTexto(item) {
-    const r = item.resposta;
-    const linhas = ['📋 Avaliação semanal do seu treino', '', r.resumo];
-    for (const s of (r.sugestoes ?? []).slice(0, 3)) linhas.push(`• ${s.titulo}`);
-    linhas.push('', `Dados até o treino de ${item.dadosAte}.`,
-      'Abra o app e toque em "Ver avaliação". Nada muda sem o seu toque.');
-    return linhas.join('\n');
+    return { recebido: true, ...r, proximaAnalise: proxima(usuario), enviadoEm: historico.enviadoEm(usuario) };
   }
 
   /**
@@ -80,10 +72,9 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
    * quantas vezes quiser: devolve { estado, chamouModelo }.
    */
   /** Instante (ms) do horário agendado da semana `semana` (data local do domingo, no fuso configurado). */
-  const instanteAgendado = (semana) =>
-    Date.parse(`${semana}T00:00:00Z`) + config.agendaHora * 3600_000 - config.fusoHoras * 3600_000;
+  const instanteAgendado = (semana, usuario = null) => instanteDaSemana(semana, agendaDe(usuario).hora, fusoDe(usuario));
 
-  async function agendar(usuario, { semana = chaveAgenda(), refazer = false, manual = false } = {}) {
+  async function agendar(usuario, { semana = chaveAgenda(agora(), usuario), refazer = false, manual = false } = {}) {
     const mapa = (relatorios()[usuario] ??= {});
     const slot = mapa[semana];
     const t = agora();
@@ -114,11 +105,27 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
       return { estado: 'pulado', chamouModelo: false, motivo: 'revisao_desligada' };
     }
 
+    if (!historico.consentimentos(usuario).historico) {
+      mapa[semana] = { id: idRelatorio(usuario, semana), estado: 'pulado', tentativas: 0, motivo: 'sem_consentimento_historico' };
+      base.salvar();
+      return { estado: 'pulado', chamouModelo: false, motivo: 'sem_consentimento_historico' };
+    }
+
+    // Dados do app atrás do que ele declarou ter: espera (até 24 h) pelos treinos que mudariam os números.
+    const instAg = instanteAgendado(semana, usuario);
+    const def = historico.defasagem(usuario, instAg);
+    if (!manual && def.atrasado && def.naJanela && t < instAg + ESPERA_DADOS_MS) {
+      const primeira = slot?.estado !== 'aguardando_dados';
+      mapa[semana] = { id: idRelatorio(usuario, semana), estado: 'aguardando_dados', tentativas: slot?.tentativas ?? 0, motivo: 'dados_desatualizados', aguardandoDesde: slot?.aguardandoDesde ?? t };
+      base.salvar();
+      if (primeira) await notificar(usuario, TEXTO_SINCRONIZAR);
+      return { estado: 'aguardando_dados', chamouModelo: false, motivo: 'dados_desatualizados', sessoesFaltando: def.sessoesFaltando };
+    }
+
     if (t - enviadoEm > config.snapshotMaxIdadeDias * DIA_MS) {
       mapa[semana] = { id: idRelatorio(usuario, semana), estado: 'sem_dados', tentativas: 0, motivo: 'snapshot_velho' };
       base.salvar();
-      await notificar(usuario, `O app não envia dados há mais de ${config.snapshotMaxIdadeDias} dias, ` +
-        'então não gerei a avaliação desta semana. Abra o app para voltar ao normal.');
+      await notificar(usuario, TEXTO_SINCRONIZAR);
       return { estado: 'sem_dados', chamouModelo: false };
     }
 
@@ -129,8 +136,9 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
     try {
       // PERÍODO CERTO: o relatório da semana enxerga só o que existia no horário agendado.
       // Se o PC ligou atrasado, treinos feitos depois (segunda, terça...) ficam para a semana seguinte.
-      ate = Math.min(t, instanteAgendado(semana));
-      pedido = historico.montarPedido(usuario, { avaliacaoId: id, agora: ate, fusoHoras: config.fusoHoras });
+      ate = Math.min(t, instAg);
+      pedido = historico.montarPedido(usuario, { avaliacaoId: id, agora: ate, fusoHoras: deslocamentoMs(ate, fusoDe(usuario)) / 3600_000 });
+      try { historico.memoria.garantirResumos(usuario, { ate, fusoHoras: deslocamentoMs(ate, fusoDe(usuario)) / 3600_000 }); } catch { /* resumo é cache: não impede a avaliação */ }
       validarPedido(pedido); // mesma barreira de privacidade e tamanho do /avaliar
     } catch (e) {
       mapa[semana] = { id, estado: 'falhou', tentativas: MAX_TENTATIVAS, motivo: 'pedido_invalido' };
@@ -147,7 +155,7 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
     if (verificarOrcamento(uso, config, usuario)) {
       mapa[semana] = { id: idRelatorio(usuario, semana), estado: 'falhou', tentativas: MAX_TENTATIVAS, motivo: 'limite_de_tokens' };
       base.salvar();
-      await notificar(usuario, 'A avaliação semanal foi pulada: limite de tokens atingido.');
+      await notificar(usuario, TEXTO_FALHA);
       return { estado: 'falhou', chamouModelo: false, motivo: 'limite_de_tokens' };
     }
 
@@ -170,6 +178,10 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
       const item = {
         id, semana, criadoEm: agora(), tipo: 'semanal',
         dadosAte: pedido.ultimoTreino ?? 'desconhecido',
+        ultimoTreinoSincronizado: pedido.ultimoTreino ?? 'desconhecido',
+        defasagem: { atrasado: def.atrasado, sessoesFaltando: def.sessoesFaltando, declaradoSessoes: def.declarado?.sessoes ?? null },
+        aviso: def.atrasado ? 'dados_desatualizados' : null,
+        simulada: resposta.simulada === true,
         enviadoEm,
         pedido, resposta, lido: false,
       };
@@ -183,7 +195,7 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
         usuario, avaliacao: id, tipo: 'semanal', status: 200, ms: agora() - t0,
         tentativasModelo: tentativas, tokensEntrada: gasto?.entrada ?? 0, tokensSaida: gasto?.saida ?? 0,
       });
-      await notificar(usuario, resumoTexto(item));
+      await notificar(usuario, TEXTO_AVALIACAO_PRONTA);
       return { estado: 'pronto', chamouModelo: true, id };
     } catch (e) {
       if (e instanceof ErroProvedor && e.uso) uso.registrar(usuario, e.uso.entrada, e.uso.saida);
@@ -195,7 +207,7 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
       };
       base.salvar();
       log('automatico', { usuario, avaliacao: id, tipo: 'semanal', status: 502, ms: agora() - t0, codigo });
-      if (final) await notificar(usuario, 'Não consegui gerar a avaliação semanal desta vez. Tento de novo na próxima semana.');
+      if (final) await notificar(usuario, TEXTO_FALHA);
       return { estado: 'falhou', chamouModelo: true, codigo };
     }
   }
@@ -206,9 +218,8 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
     if (!config.agendaAtiva || rodando) return;
     rodando = true;
     try {
-      const semana = chaveAgenda();
       for (const usuario of historico.usuarios()) {
-        await agendar(usuario, { semana });
+        await agendar(usuario, { semana: chaveAgenda(agora(), usuario) });
       }
     } finally {
       rodando = false;
@@ -225,13 +236,19 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
     caixa.salvar();
   }
 
+  function apagarUsuario(usuario) {
+    delete caixa.dados.itens[usuario];
+    delete relatorios()[usuario];
+    caixa.salvar(); base.salvar();
+  }
+
   function estado(usuario) {
-    const semana = chaveAgenda();
+    const semana = chaveAgenda(agora(), usuario);
     return {
       semana,
       relatorio: relatorios()[usuario]?.[semana] ?? null,
       ultimoEnvio: historico.enviadoEm(usuario),
-      proximaAnalise: proxima(),
+      proximaAnalise: proxima(usuario),
     };
   }
 
@@ -239,7 +256,7 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
   timer.unref();
 
   return {
-    receberHistorico, agendar, verificar, listarCaixa, marcarLidos, estado,
+    receberHistorico, agendar, verificar, listarCaixa, marcarLidos, estado, apagarUsuario, agendaDe,
     chaveAgenda, proxima, parar: () => clearInterval(timer),
     usuariosComSnapshot: () => historico.usuarios(),
   };

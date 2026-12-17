@@ -95,10 +95,18 @@ async function chamarChatCompletions(cfg, mensagens, restanteMs, fetchImpl) {
  * { resposta, tentativas, uso } com a resposta JÁ validada.
  */
 export function criarHermes(config, { fetchImpl = fetch, agora = Date.now } = {}) {
-  if (config.modo === 'mock' || (config.modo === 'agente' && !config.hermes.url)) {
+  // Simulador SÓ no modo demo (HERMES_MODO=demo, que config.js chama de "mock"). Em modo agente
+  // sem provedor de /avaliar, indisponibilidade é erro claro: nunca resposta inventada.
+  if (config.modo === 'agente' && !config.hermes.url) {
+    return async function avaliarSemProvedor() {
+      throw new ErroProvedor('provedor_indisponivel', 'Nenhum provedor configurado para /avaliar no modo agente.');
+    };
+  }
+  if (config.modo === 'mock') {
     return async function avaliarMock(pedido) {
       const resposta = validarResposta(responderMock(pedido), pedido);
       resposta.demonstracao = true;
+      resposta.simulada = true;
       return { resposta, tentativas: 0, uso: { entrada: 0, saida: 0, estimado: false } };
     };
   }

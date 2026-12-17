@@ -15,6 +15,32 @@ class ErroFerramenta extends Error {}
 const int = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.trunc(v) : null);
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
+// Texto livre que vem do app (nomes, títulos): sem caracteres de controle e com teto de 80 caracteres.
+// Motivo/evidência usam teto maior (300) porque precisam ser lidos pelo modelo para fazer sentido.
+// eslint-disable-next-line no-control-regex
+const limpar = (t, max = 80) => (typeof t === 'string' ? t.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max) : t);
+const limparEvidencias = (l) => (Array.isArray(l) ? l.map((e) => (e && typeof e === 'object' && !Array.isArray(e) ? { ...e, ...(typeof e.texto === 'string' ? { texto: limpar(e.texto, 300) } : {}) } : e)) : l);
+
+/** Esquema estrito: só as chaves declaradas, com tipo, faixa, enum e tamanho. Mensagens fixas (não ecoam o valor). */
+function validarArgs(schema, args) {
+  const props = schema.properties ?? {};
+  for (const k of Object.keys(args)) if (!(k in props)) throw new ErroFerramenta('Argumento desconhecido: use só os campos do esquema da ferramenta.');
+  for (const k of schema.required ?? []) if (args[k] == null) throw new ErroFerramenta(`${k} é obrigatório.`);
+  for (const [k, p] of Object.entries(props)) {
+    const v = args[k];
+    if (v == null) continue;
+    if (p.type === 'integer') {
+      if (!Number.isInteger(v) || (p.minimum != null && v < p.minimum) || (p.maximum != null && v > p.maximum)) throw new ErroFerramenta(`${k} deve ser inteiro de ${p.minimum ?? '-∞'} a ${p.maximum ?? '∞'}.`);
+    } else if (p.type === 'string') {
+      if (typeof v !== 'string' || (p.maxLength != null && v.length > p.maxLength)) throw new ErroFerramenta(`${k} deve ser texto de até ${p.maxLength ?? 'N'} caracteres.`);
+      if (p.enum && !p.enum.includes(v)) throw new ErroFerramenta(`${k} fora das opções permitidas.`);
+      if (p.pattern && !new RegExp(p.pattern).test(v)) throw new ErroFerramenta(`${k} em formato inválido.`);
+      args[k] = limpar(v, p.maxLength ?? 120);
+    } else if (p.type === 'boolean' && typeof v !== 'boolean') throw new ErroFerramenta(`${k} deve ser verdadeiro/falso.`);
+  }
+}
+const DATA = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', maxLength: 10 };
+
 function dataParaMs(v, nome, fuso, fimDoDia = false) {
   if (v == null) return null;
   if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new ErroFerramenta(`${nome} deve ser uma data AAAA-MM-DD.`);
@@ -82,6 +108,90 @@ export const FERRAMENTAS = [
       },
     },
   },
+  {
+    name: 'desempenho_do_exercicio',
+    description: 'Desempenho de um exercício por período, desde o primeiro treino, sem trazer tudo: por semana (séries, repetições, '
+      + 'volume em kg, maior carga, melhor série estimada) ou por sessão (série a série: reps e carga). Pagina do mais antigo para o mais novo.',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['exercicio'],
+      properties: {
+        exercicio: { type: 'string', maxLength: 120, description: 'ID ou nome do exercício.' },
+        desde: { ...DATA, description: 'AAAA-MM-DD (opcional).' },
+        ate: { ...DATA, description: 'AAAA-MM-DD (opcional).' },
+        agrupar: { type: 'string', enum: ['semana', 'sessao'], description: 'Padrão: semana.' },
+        limite: { type: 'integer', minimum: 1, maximum: 60, description: 'Itens por página. Padrão 12.' },
+        pagina: { type: 'integer', minimum: 0, maximum: 500, description: 'Página, a partir de 0.' },
+      },
+    },
+  },
+  {
+    name: 'fichas_e_versoes',
+    description: 'Fichas atuais (exercícios, séries, repetições, carga da ficha) e as versões anteriores de cada uma, com o que mudou '
+      + 'entre uma versão e a seguinte.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        fichaId: { type: 'string', maxLength: 120, description: 'Só esta ficha (opcional).' },
+        versoes: { type: 'integer', minimum: 1, maximum: 20, description: 'Quantas versões recentes por ficha. Padrão 5.' },
+      },
+    },
+  },
+  {
+    name: 'volume_por_musculo',
+    description: 'Volume (séries diretas/indiretas) e frequência (dias) por grupo muscular, semana a semana, desde o primeiro treino. '
+      + 'Calculado pelo servidor sobre semanas completas.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        musculo: { type: 'string', enum: ['peito', 'costas', 'ombros', 'biceps', 'triceps', 'quadriceps', 'posteriores', 'gluteos', 'panturrilhas', 'abdomen'] },
+        desde: { ...DATA, description: 'Segunda-feira inicial (opcional).' },
+        limite: { type: 'integer', minimum: 1, maximum: 52, description: 'Semanas mais recentes. Padrão 12.' },
+      },
+    },
+  },
+  {
+    name: 'resumos_semanais_e_ciclos',
+    description: 'Resumos determinísticos já calculados: por semana (sessões, volume, esforço, faltas, deload) ou por ciclo de 6 semanas '
+      + '(progressão por exercício, estagnação, volume médio, recomendações e resultados).',
+    inputSchema: {
+      type: 'object', additionalProperties: false, required: ['tipo'],
+      properties: {
+        tipo: { type: 'string', enum: ['semana', 'ciclo'] },
+        desde: { ...DATA },
+        limite: { type: 'integer', minimum: 1, maximum: 26, description: 'Padrão 6.' },
+      },
+    },
+  },
+  {
+    name: 'resultado_das_recomendacoes',
+    description: 'Recomendações anteriores com o ciclo completo (sugerida, aceita/recusada, aplicada, acompanhamento, resultado), a sessão que testou a '
+      + 'mudança e o resultado observado. "aceita_sem_treino", "treino_sem_alteracao" e "alteracao_executada" são situações diferentes: não confunda.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        estado: { type: 'string', enum: ['sugerida', 'aceita', 'recusada', 'aplicada', 'acompanhamento', 'resultado', 'obsoleta'] },
+        exercicio: { type: 'string', maxLength: 120 },
+        limite: { type: 'integer', minimum: 1, maximum: 30, description: 'Padrão 10.' },
+      },
+    },
+  },
+  {
+    name: 'consultar_memoria',
+    description: 'Fatos e decisões estáveis registrados pelo servidor a partir das decisões do usuário (aceitou/recusou, não repetir antes de..., '
+      + 'resultados observados, última revisão da divisão). Não contém texto livre.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: {
+        tipo: { type: 'string', enum: ['decisao', 'preferencia', 'aprendizado', 'divisao'] },
+        limite: { type: 'integer', minimum: 1, maximum: 50, description: 'Padrão 30.' },
+      },
+    },
+  },
+  {
+    name: 'consultar_restricoes',
+    description: 'Restrições informadas pelo usuário (lista curta de rótulos), somente se ele autorizou compartilhá-las. Nunca diagnostique nem trate.',
+    inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+  },
 ];
 
 export function criarConsultas({ historico, config }) {
@@ -113,14 +223,14 @@ export function criarConsultas({ historico, config }) {
       periodo: { inicio: dia(inicioJanela), fim: dia(ate), semanas },
       dadosSincronizadosAte: dadosAte(d),
       sessoes: naJanela.slice(-60).map((r) => ({
-        sessaoId: r.id, data: dia(r.inicio), fichaId: r.fichaId, ficha: nomeFicha[r.fichaId] ?? 'ficha removida',
+        sessaoId: r.id, data: dia(r.inicio), fichaId: r.fichaId, ficha: limpar(nomeFicha[r.fichaId]) ?? 'ficha removida',
         duracaoMin: Math.round((r.duracaoMs ?? 0) / 60000),
         seriesRegistradas: Array.isArray(r.seriesRealizadas) ? r.seriesRealizadas.length : 'desconhecido',
       })),
       treinosPorSemana: [...porSemana].sort().map(([semanaInicio, sessoes]) => ({ semanaInicio, sessoes })),
       volumeSemanalPorMusculo: volumeSemanal({ resultados: d.resultados, agora: ate, confirmados: d.confirmados, semanas, cal }),
       frequenciaPorMusculo: freq,
-      fichasEmUso: d.fichas.map((f) => ({ fichaId: f.id, nome: f.nome, exercicios: (f.exercicios ?? []).length })),
+      fichasEmUso: d.fichas.map((f) => ({ fichaId: f.id, nome: limpar(f.nome), exercicios: (f.exercicios ?? []).length })),
       recomendacoesPendentes: sugs.filter((x) => x.estado === 'pendente').length,
     };
   }
@@ -179,7 +289,7 @@ export function criarConsultas({ historico, config }) {
     }
     return {
       encontrado: true,
-      exercicio: { ids: [...ids], nomes: [...nomes] },
+      exercicio: { ids: [...ids], nomes: [...nomes].map((n) => limpar(n)) },
       dadosSincronizadosAte: dadosAte(d),
       totalSessoes: sessoes.length,
       primeiraSessao: primeira,
@@ -225,9 +335,9 @@ export function criarConsultas({ historico, config }) {
       dadosSincronizadosAte: dadosAte(d),
       total: lista.length,
       recomendacoes: lista.slice(0, limite).map((g) => ({
-        id: g.id, criadaEm: g.criadoEm == null ? 'desconhecido' : dia(g.criadoEm), acao: g.acao, titulo: g.titulo,
-        exercicioId: g.exercicioId, exercicio: nomes[g.exercicioId] ?? null, fichaId: g.fichaId,
-        motivo: g.motivo, evidencia: g.evidencia, alteracao: g.alteracao,
+        id: g.id, criadaEm: g.criadoEm == null ? 'desconhecido' : dia(g.criadoEm), acao: g.acao, titulo: limpar(g.titulo),
+        exercicioId: g.exercicioId, exercicio: limpar(nomes[g.exercicioId]) ?? null, fichaId: g.fichaId,
+        motivo: limpar(g.motivo, 300), evidencia: limparEvidencias(g.evidencia), alteracao: g.alteracao,
         estado: g.estado, decididaEm: g.decididoEm == null ? null : dia(g.decididoEm),
         ciclo: ciclo(g),
         treinosDepoisDaMudanca: g.treinos.map((t) => ({
@@ -238,7 +348,160 @@ export function criarConsultas({ historico, config }) {
     };
   }
 
+  const resumoDeSessao = (r, exId) => {
+    const series = (Array.isArray(r.seriesRealizadas) ? r.seriesRealizadas : []).filter((s) => s && s.exercicioId === exId);
+    return { series, des: historico.memoria.desempenhoDaSessao(series) };
+  };
+
+  function acharExercicio(d, q) {
+    const ids = new Set();
+    for (const r of d.resultados) for (const s of r.seriesRealizadas ?? []) if (s && combina(q, s.exercicioId, s.exercicioNome)) ids.add(s.exercicioId);
+    return ids;
+  }
+
+  function desempenhoDoExercicio(usuario, args, ate) {
+    const q = args.exercicio.trim();
+    if (!q) throw new ErroFerramenta('exercicio é obrigatório.');
+    const desde = dataParaMs(args.desde, 'desde', fuso);
+    const ateArg = dataParaMs(args.ate, 'ate', fuso, true);
+    const limite = args.limite ?? 12; const pagina = args.pagina ?? 0;
+    const d = historico.dados(usuario, ate);
+    const ids = acharExercicio(d, q);
+    if (ids.size === 0) return { encontrado: false, dadosSincronizadosAte: dadosAte(d), observacao: 'Nenhuma sessão com séries registradas para esse exercício.' };
+    const esf = new Map(d.esforco.map((e) => [`${e.resultadoId}|${e.exercicioId}|${e.serie}`, e.resposta]));
+    const cal = calendario(fuso);
+    const sess = [];
+    for (const r of [...d.resultados].sort((a, b) => a.inicio - b.inicio)) {
+      if ((desde != null && r.inicio < desde) || (ateArg != null && r.inicio > ateArg)) continue;
+      for (const exId of ids) {
+        const { series, des } = resumoDeSessao(r, exId);
+        if (series.length === 0) continue;
+        series.sort((a, b) => (int(a.serie) ?? 0) - (int(b.serie) ?? 0));
+        const ultima = int(series[series.length - 1].serie) ?? 0;
+        sess.push({ r, exId, series, des, rir: esf.get(`${r.id}|${exId}|${ultima}`) ?? 'desconhecido' });
+      }
+    }
+    const agrupar = args.agrupar ?? 'semana';
+    let itens;
+    if (agrupar === 'sessao') {
+      itens = sess.map((x) => ({
+        sessaoId: x.r.id, data: dia(x.r.inicio), exercicioId: x.exId, ...x.des, rirUltimaSerie: x.rir,
+        seriesDetalhe: x.series.map((s) => ({ n: int(s.serie), reps: int(s.repeticoes), cargaKg: num(s.carga) })),
+      }));
+    } else {
+      const por = new Map();
+      for (const x of sess) {
+        const k = cal.dia(cal.segunda(x.r.inicio));
+        const a = por.get(k) ?? { semanaInicio: k, sessoes: 0, series: 0, reps: 0, volumeKg: 0, cargaMaxKg: 0, e1rmKg: 0, sessaoIds: [] };
+        a.sessoes++; a.series += x.des.series; a.reps += x.des.reps; a.volumeKg += x.des.volumeKg;
+        a.cargaMaxKg = Math.max(a.cargaMaxKg, x.des.cargaMaxKg); a.e1rmKg = Math.max(a.e1rmKg, x.des.e1rmKg); a.sessaoIds.push(x.r.id);
+        por.set(k, a);
+      }
+      itens = [...por.values()].map((a) => ({ ...a, volumeKg: Math.round(a.volumeKg * 10) / 10 }));
+    }
+    const fatia = itens.slice(pagina * limite, (pagina + 1) * limite);
+    return {
+      encontrado: true, exercicioIds: [...ids], agrupar, dadosSincronizadosAte: dadosAte(d),
+      primeiraData: sess.length ? dia(sess[0].r.inicio) : null, totalItens: itens.length,
+      pagina, temMais: (pagina + 1) * limite < itens.length, itens: fatia,
+    };
+  }
+
+  function mudancas(ant, atual) {
+    const a = new Map((ant?.exercicios ?? []).map((e) => [e.id, e]));
+    const b = new Map((atual.exercicios ?? []).map((e) => [e.id, e]));
+    const nome = (e) => limpar(e.nome);
+    return {
+      adicionados: [...b.values()].filter((e) => !a.has(e.id)).map(nome),
+      removidos: [...a.values()].filter((e) => !b.has(e.id)).map(nome),
+      alterados: [...b.values()].filter((e) => a.has(e.id)).flatMap((e) => {
+        const o = a.get(e.id); const campos = [];
+        for (const k of ['series', 'reps', 'carga']) if (o[k] !== e[k]) campos.push({ campo: k === 'carga' ? 'cargaKg' : k, de: o[k] ?? null, para: e[k] ?? null });
+        return campos.length ? [{ exercicio: nome(e), exercicioId: e.id, campos }] : [];
+      }),
+    };
+  }
+
+  function fichasEVersoes(usuario, args, ate) {
+    const d = historico.dados(usuario, ate);
+    const n = args.versoes ?? 5;
+    const ids = Object.keys(d.versoes).filter((id) => args.fichaId == null || id === args.fichaId);
+    const atuais = new Set(d.fichas.map((f) => f.id));
+    return {
+      dadosSincronizadosAte: dadosAte(d),
+      fichas: ids.map((id) => {
+        const vs = d.versoes[id];
+        const atual = vs[vs.length - 1];
+        return {
+          fichaId: id, nome: limpar(atual.ficha.nome), emUso: atuais.has(id), versaoAtualDesde: dia(atual.desde), totalVersoes: vs.length,
+          exercicios: (atual.ficha.exercicios ?? []).map((e) => ({ exercicioId: e.id, nome: limpar(e.nome), series: int(e.series), reps: int(e.reps), cargaKg: num(e.carga) })),
+          versoesAnteriores: vs.slice(0, -1).slice(-n).reverse().map((v, i, arr) => {
+            const idx = vs.indexOf(v);
+            return { desde: dia(v.desde), exercicios: (v.ficha.exercicios ?? []).length, mudouParaEstaVersao: mudancas(vs[idx - 1], v.ficha) };
+          }),
+        };
+      }),
+    };
+  }
+
+  function semanasResumidas(usuario, ate) {
+    historico.memoria.garantirResumos(usuario, { ate, fusoHoras: fuso });
+  }
+
+  function volumePorMusculo(usuario, args, ate) {
+    semanasResumidas(usuario, ate);
+    const limite = args.limite ?? 12;
+    const todas = historico.memoria.resumosDe(usuario, { tipo: 'semana', desde: args.desde ?? null, limite: 520 }).slice(-limite);
+    const semanas = todas.map((s) => {
+      const vol = s.volumePorMusculo === 'desconhecido' ? 'desconhecido' : args.musculo ? (s.volumePorMusculo[args.musculo] ?? { direto: 0, indireto: 0 }) : s.volumePorMusculo;
+      const dias = s.diasPorMusculo === 'desconhecido' ? 'desconhecido' : args.musculo ? (s.diasPorMusculo[args.musculo] ?? 0) : s.diasPorMusculo;
+      return { semanaInicio: s.semanaInicio, sessoes: s.sessoes, series: vol, diasComTreino: dias, deload: s.deload };
+    });
+    return { dadosSincronizadosAte: dadosAte(historico.dados(usuario, ate)), observacao: 'Só semanas completas.', musculo: args.musculo ?? 'todos', semanas };
+  }
+
+  function resumosTool(usuario, args, ate) {
+    semanasResumidas(usuario, ate);
+    const lista = historico.memoria.resumosDe(usuario, { tipo: args.tipo, desde: args.desde ?? null, limite: args.limite ?? 6 });
+    return { tipo: args.tipo, total: lista.length, resumos: lista, observacao: lista.length ? 'Gerado pelo servidor, determinístico.' : 'Ainda não há semanas/ciclos completos.' };
+  }
+
+  function resultadoDasRecomendacoes(usuario, args, ate) {
+    const d = historico.dados(usuario, ate);
+    const nomes = {};
+    for (const f of d.fichas) for (const e of f.exercicios ?? []) nomes[e.id] = e.nome;
+    let lista = historico.memoria.recomendacoesDe(usuario, { estado: args.estado ?? null, limite: 200, ate });
+    if (args.exercicio) {
+      const qn = args.exercicio.trim();
+      lista = lista.filter((g) => g.exercicioId === qn || normalizarNome(nomes[g.exercicioId] ?? '') === normalizarNome(qn));
+    }
+    return {
+      dadosSincronizadosAte: dadosAte(d), total: lista.length,
+      recomendacoes: lista.slice(0, args.limite ?? 10).map((g) => ({
+        id: g.id, acao: g.acao, titulo: limpar(g.titulo), exercicioId: g.exercicioId, exercicio: limpar(nomes[g.exercicioId]) ?? null,
+        motivo: limpar(g.motivo, 300), confianca: g.confianca, alteracao: g.alteracao, evidencia: limparEvidencias(g.evidencia),
+        estado: g.estado, situacao: g.situacao, criadaEm: g.criadaEm == null ? 'desconhecido' : dia(g.criadaEm),
+        decididaEm: g.decididaEm == null ? null : dia(g.decididaEm), sessaoQueTestouAMudanca: g.sessaoTesteId, resultadoObservado: g.resultado,
+      })),
+    };
+  }
+
+  const consultarMemoria = (usuario, args) => ({ fatos: historico.memoria.fatos(usuario, { tipo: args.tipo ?? null, limite: args.limite ?? 30 }) });
+
+  function consultarRestricoes(usuario, _args, ate) {
+    const d = historico.dados(usuario, ate);
+    if (d.restricoes == null) return { status: 'nao_autorizado', observacao: 'O usuário não compartilha restrições. Não tente inferi-las.' };
+    return { status: 'ok', restricoes: d.restricoes.map((x) => limpar(x, 60)), observacao: 'Rótulos informados pelo usuário. Não diagnostique nem trate.' };
+  }
+
   const tabela = {
+    desempenho_do_exercicio: desempenhoDoExercicio,
+    fichas_e_versoes: fichasEVersoes,
+    volume_por_musculo: volumePorMusculo,
+    resumos_semanais_e_ciclos: resumosTool,
+    resultado_das_recomendacoes: resultadoDasRecomendacoes,
+    consultar_memoria: consultarMemoria,
+    consultar_restricoes: consultarRestricoes,
     resumo_do_periodo: resumoDoPeriodo,
     historico_do_exercicio: historicoDoExercicio,
     historico_de_medidas: historicoDeMedidas,
@@ -254,6 +517,8 @@ export function criarConsultas({ historico, config }) {
     const f = tabela[nome];
     if (!f) throw new ErroFerramenta(`Ferramenta desconhecida: ${nome}.`);
     if (args === null || typeof args !== 'object' || Array.isArray(args)) throw new ErroFerramenta('Os argumentos devem ser um objeto.');
+    args = { ...args };
+    validarArgs(FERRAMENTAS.find((x) => x.name === nome).inputSchema, args);
     const dados = f(usuario, args, ate);
     let texto = JSON.stringify(dados);
     if (texto.length > MAX_TEXTO) {

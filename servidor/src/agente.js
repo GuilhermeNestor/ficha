@@ -27,9 +27,73 @@ export function textoDaResposta(d) {
   return typeof cc === 'string' ? cc : null;
 }
 
-export function criarAgente({ config, fetchImpl = fetch }) {
+const MAX_RESPOSTA_BYTES = 1024 * 1024; // teto da resposta do agente (S-10)
+export const MAX_TEXTO_CHAT = 8000;
+
+/** Lê o corpo JSON cortando o stream se passar do teto. */
+async function lerJsonLimitado(resp, max = MAX_RESPOSTA_BYTES) {
+  if (typeof resp.body?.getReader !== 'function') return resp.json();
+  const leitor = resp.body.getReader();
+  const partes = []; let total = 0;
+  for (;;) {
+    const { done, value } = await leitor.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) { try { await leitor.cancel(); } catch { /* já encerrado */ } throw new ErroProvedor('resposta_invalida', 'Resposta do agente grande demais.'); }
+    partes.push(value);
+  }
+  try { return JSON.parse(Buffer.concat(partes).toString('utf8')); } catch { throw new ErroProvedor('provedor_indisponivel', 'Resposta do agente ilegível.'); }
+}
+
+export function criarAgente({ config, fetchImpl = fetch, agora = Date.now }) {
   const cfg = config.agente;
   const conectado = !!cfg.url;
+  const demo = config.modo === 'mock';
+  const MAX_CONCORRENTES = cfg.concorrenciaMax ?? 4;
+  const quarentenaMs = () => cfg.quarentenaMs ?? 30_000;
+
+  // ---- fila por usuário (no máximo 1 chat/revisão em voo por usuário) + concorrência global ----
+  const caudas = new Map(); // usuario -> Promise
+  const bloqueadoAte = new Map(); // usuario -> instante (após timeout/abort do agente)
+  let emVoo = 0; const esperandoVaga = [];
+  const pegarVaga = () => new Promise((ok) => { if (emVoo < MAX_CONCORRENTES) { emVoo++; ok(); } else esperandoVaga.push(ok); });
+  const soltarVaga = () => { const p = esperandoVaga.shift(); if (p) p(); else emVoo--; };
+  const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /** Executa `fn` na vez do usuário. Após timeout, a próxima execução dele só começa depois da quarentena. */
+  function naFila(usuario, fn) {
+    const anterior = caudas.get(usuario) ?? Promise.resolve();
+    const minha = anterior.catch(() => {}).then(async () => {
+      const espera = (bloqueadoAte.get(usuario) ?? 0) - agora();
+      if (espera > 0) await dormir(espera);
+      await pegarVaga();
+      try { return await fn(); } finally { soltarVaga(); }
+    });
+    caudas.set(usuario, minha);
+    const limpar = () => { if (caudas.get(usuario) === minha) caudas.delete(usuario); };
+    minha.then(limpar, limpar);
+    return minha;
+  }
+
+  // ---- estado do agente para GET /status (nunca chama modelo) ----
+  let ultimaVerificacao = null; // { ok, em }
+  const ultimoResultado = { ok: null, em: null };
+  const marcar = (ok) => { ultimoResultado.ok = ok; ultimoResultado.em = agora(); };
+  /** { estado: demo|indisponivel|configurado|verificado, verificadoEm } — /health do agente, timeout 2 s, cache 60 s. */
+  async function estado() {
+    if (!conectado) return { estado: demo ? 'demo' : 'indisponivel', verificadoEm: null };
+    if (cfg.verificarSaude === false) return { estado: ultimoResultado.ok === true ? 'verificado' : 'configurado', verificadoEm: ultimoResultado.em };
+    if (!ultimaVerificacao || agora() - ultimaVerificacao.em > 60_000) {
+      let ok = false;
+      try {
+        const r = await fetchImpl(`${cfg.url}/health`, { method: 'GET', signal: AbortSignal.timeout(2000) });
+        ok = r.ok;
+        try { await r.body?.cancel(); } catch { /* sem corpo */ }
+      } catch { ok = false; }
+      ultimaVerificacao = { ok, em: agora() };
+    }
+    return { estado: ultimaVerificacao.ok ? 'verificado' : 'indisponivel', verificadoEm: ultimaVerificacao.em };
+  }
 
   async function conversar({ usuario, texto, instrucoes, restanteMs = cfg.timeoutMs, idempotencia = null }) {
     const ctl = new AbortController();
@@ -49,19 +113,21 @@ export function criarAgente({ config, fetchImpl = fetch }) {
         signal: ctl.signal,
       });
       if (!resp.ok) throw new ErroProvedor('provedor_indisponivel', `O agente respondeu ${resp.status}.`);
-      const d = await resp.json();
+      const d = await lerJsonLimitado(resp);
       const t = textoDaResposta(d);
       if (typeof t !== 'string' || !t.trim()) throw new ErroProvedor('provedor_indisponivel', 'O agente não devolveu texto.');
+      marcar(true);
       const u = d.usage;
       const real = Number.isFinite(u?.input_tokens) && Number.isFinite(u?.output_tokens);
       return {
-        texto: t.trim(),
+        texto: t.trim().slice(0, MAX_TEXTO_CHAT * 4),
         uso: real ? { entrada: u.input_tokens, saida: u.output_tokens, estimado: false }
           : { entrada: estimarTokens(texto + (instrucoes ?? '')), saida: estimarTokens(t), estimado: true },
       };
     } catch (e) {
-      if (e instanceof ErroProvedor) throw e;
-      if (e?.name === 'AbortError') throw new ErroProvedor('provedor_timeout', 'O agente demorou demais.');
+      if (e instanceof ErroProvedor) { marcar(false); if (e.codigo === 'provedor_timeout') bloqueadoAte.set(usuario, agora() + quarentenaMs()); throw e; }
+      marcar(false);
+      if (e?.name === 'AbortError') { bloqueadoAte.set(usuario, agora() + quarentenaMs()); throw new ErroProvedor('provedor_timeout', 'O agente demorou demais.'); }
       throw new ErroProvedor('provedor_indisponivel', 'Não consegui falar com o agente.');
     } finally {
       clearTimeout(timer);
@@ -70,8 +136,11 @@ export function criarAgente({ config, fetchImpl = fetch }) {
 
   /** Mensagem do chat do app. */
   async function responderChat({ usuario, mensagem, consultas, idempotencia }) {
-    if (conectado) return conversar({ usuario, texto: mensagem, instrucoes: PROMPT_CHAT, idempotencia });
-    return { texto: respostaDemonstracao(usuario, mensagem, consultas), uso: { entrada: 0, saida: 0, estimado: false }, demonstracao: true };
+    if (!conectado && demo) return { texto: respostaDemonstracao(usuario, mensagem, consultas), uso: { entrada: 0, saida: 0, estimado: false }, demonstracao: true };
+    // Fora do modo demo, indisponibilidade é erro (nunca resposta simulada).
+    if (!conectado) throw new ErroProvedor('provedor_indisponivel', 'Agente não configurado.');
+    const r = await naFila(usuario, () => conversar({ usuario, texto: mensagem, instrucoes: PROMPT_CHAT, idempotencia }));
+    return { ...r, texto: r.texto.slice(0, MAX_TEXTO_CHAT) };
   }
 
   function respostaDemonstracao(usuario, mensagem, consultas) {
@@ -104,7 +173,12 @@ export function criarAgente({ config, fetchImpl = fetch }) {
   function criarRevisao({ mcp }) {
     return async function avaliar(pedido, { restanteMs = cfg.timeoutMs, usuario, ate } = {}) {
       if (!usuario) throw new Error('usuario obrigatório na revisão pelo agente.');
-      const cap = mcp.iniciarCaptura(usuario, ate ?? Date.now());
+      const execucao = pedido.avaliacaoId;
+      const iniciar = mcp.iniciarExecucao ?? (({ usuario: u, ate: t }) => mcp.iniciarCaptura(u, t));
+      return naFila(usuario, () => revisar({ pedido, restanteMs, usuario, ate, execucao, iniciar }));
+    };
+    async function revisar({ pedido, restanteMs, usuario, ate, execucao, iniciar }) {
+      const cap = iniciar({ execucao, usuario, ate: ate ?? Date.now() });
       const gasto = { entrada: 0, saida: 0, estimado: false };
       const inicio = Date.now();
       try {
@@ -136,8 +210,9 @@ export function criarAgente({ config, fetchImpl = fetch }) {
       } finally {
         cap.fim();
       }
-    };
+    }
+    return avaliar;
   }
 
-  return { conectado, conversar, responderChat, criarRevisao };
+  return { conectado, demo, conversar, responderChat, criarRevisao, estado };
 }

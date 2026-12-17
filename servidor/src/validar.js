@@ -151,7 +151,62 @@ function conferirNumeros(t, ctx) {
   }
 }
 
+/** Chaves que significariam "a IA aplicou/mudou a ficha sozinha": nunca aceitas (a IA só sugere). */
+const CHAVES_APLICACAO = ['aplicar', 'aplicado', 'aplicada', 'autoAplicar', 'aplicarAgora', 'aplicadoAutomaticamente'];
+
+const canonNum = (v) => String(v);
+/**
+ * O que realmente aconteceu em cada (exercício, sessão), vindo do pedido e das consultas do agente.
+ * Impede "12 repetições com 50 kg" num exercício que nem estava naquela sessão. Porte de _fatosDeSessoes (Dart).
+ */
+export function fatosDeSessoes(pedido) {
+  const fatos = new Map(); // exId -> Map(sessaoId -> fato)
+  const reg = (exId, item) => {
+    if (!fatos.has(exId)) fatos.set(exId, new Map());
+    const m = fatos.get(exId);
+    const k = `${item.sessaoId}`;
+    if (!m.has(k)) m.set(k, { data: null, cargas: new Set(), reps: new Set(), cargaMax: 0 });
+    const f = m.get(k);
+    if (typeof item.data === 'string') f.data = item.data;
+    const carga = (x) => { if (typeof x === 'number' && Number.isFinite(x)) { f.cargas.add(canonNum(x)); if (x > f.cargaMax) f.cargaMax = x; } };
+    const rep = (x) => { if (typeof x === 'number' && Number.isFinite(x)) f.reps.add(canonNum(x)); };
+    for (const x of item.series) if (ehObjeto(x)) { rep(x.reps); carga(x.cargaKg); }
+    carga(item.ultimaCargaKg);
+    const pf = item.planejadoVsFeito;
+    if (ehObjeto(pf)) {
+      carga(pf.cargaMaxUsadaKg); carga(pf.cargaPlanejadaKg);
+      if (Array.isArray(pf.repsFeitas)) for (const r of pf.repsFeitas) rep(r);
+    }
+  };
+  const visitar = (x, exCtx) => {
+    if (Array.isArray(x)) { for (const i of x) visitar(i, exCtx); return; }
+    if (!ehObjeto(x)) return;
+    const exId = typeof x.exercicioId === 'string' ? x.exercicioId : exCtx;
+    if (typeof x.sessaoId === 'string' && Array.isArray(x.series) && exId != null) reg(exId, x);
+    for (const i of Object.values(x)) visitar(i, exId);
+  };
+  visitar(pedido.exercicios, null);
+  visitar(pedido.consultas, null);
+  return fatos;
+}
+
+/** Números "kg", "reps" e datas ISO do texto precisam bater com A MESMA sessão e exercício. Porte de _conferirFato. */
+function conferirFato(t, f, exId, sessaoId) {
+  for (const m of t.matchAll(/(\d+(?:[.,]\d+)?)\s*kg\b/gi)) {
+    if (!f.cargas.has(canonNumero(m[1]))) throw new Invalido(`a evidência cita ${m[1]} kg, mas essa carga não foi usada em ${exId} na sessão ${sessaoId}.`);
+  }
+  for (const m of t.matchAll(/(\d+)\s*(?:reps?\b|repeti)/gi)) {
+    if (!f.reps.has(canonNumero(m[1]))) throw new Invalido(`a evidência cita ${m[1]} repetições, mas nenhuma série de ${exId} na sessão ${sessaoId} teve isso.`);
+  }
+  for (const m of t.matchAll(/\b(\d{4}-\d{2}-\d{2})\b/g)) {
+    if (f.data != null && m[1] !== f.data) throw new Invalido(`a evidência cita a data ${m[1]}, mas a sessão ${sessaoId} é de ${f.data}.`);
+  }
+}
+
 function sugestao(s, ids, sessoes, exercicios, ctx) {
+  for (const k of CHAVES_APLICACAO) {
+    if (k in s) throw new Invalido('a IA não pode aplicar alterações: só sugerir (o usuário aceita no app).');
+  }
   const id = texto(s.id, 'id da sugestão', 40);
   if (ids.has(id)) throw new Invalido('id de sugestão repetido.');
   ids.add(id);
@@ -205,8 +260,11 @@ function sugestao(s, ids, sessoes, exercicios, ctx) {
     if (typeof e.exercicioId !== 'string' || !exercicios.has(e.exercicioId)) {
       throw new Invalido('evidência cita um exercício desconhecido.');
     }
+    const fato = ctx.fatos.get(e.exercicioId)?.get(e.sessaoId);
+    if (!fato) throw new Invalido(`o exercício ${e.exercicioId} não aparece na sessão ${e.sessaoId}.`);
     const t = texto(e.texto, 'texto da evidência', 300);
     conferirNumeros(t, ctx);
+    conferirFato(t, fato, e.exercicioId, e.sessaoId);
     ev.push({ sessaoId: e.sessaoId, exercicioId: e.exercicioId, texto: t });
   }
   if (acao !== 'observar' && ev.length === 0) {
@@ -241,9 +299,15 @@ function sugestao(s, ids, sessoes, exercicios, ctx) {
       const de = decimal(a.cargaAtualKg, 'carga atual', 0, 500);
       const para = decimal(a.cargaSugeridaKg, 'carga sugerida', 0, 500);
       if (para === de) throw new Invalido('alteração sem efeito.');
-      if (de > 0 && para > de * 1.25) {
-        throw new Invalido('aumento de carga acima do limite de segurança.');
-      }
+      if (para <= 0) throw new Invalido('a carga sugerida precisa ser maior que zero.');
+      // A carga atual é a da ficha (é com ela que o app confere ao aplicar).
+      const cargaFicha = planejado.cargaKg;
+      if (typeof cargaFicha !== 'number' || Math.abs(cargaFicha - de) > 0.01) throw new Invalido('carga atual não bate com a ficha.');
+      // Limite: 25% sobre a maior carga que o histórico mostra (ou a da ficha). Sem referência não há base.
+      let referencia = de;
+      for (const f of ctx.fatos.get(exId)?.values() ?? []) if (f.cargaMax > referencia) referencia = f.cargaMax;
+      if (referencia <= 0) throw new Invalido('sem carga de referência no histórico para sugerir uma carga.');
+      if (para > referencia * 1.25) throw new Invalido('aumento de carga acima do limite de segurança.');
       saida.alteracao = { cargaAtualKg: de, cargaSugeridaKg: para };
     } else {
       const campo = a.campo;
@@ -314,6 +378,7 @@ export function validarResposta(bruta, pedido) {
   if (!ehObjeto(bruta)) throw new Invalido('formato inesperado.');
   const r = bruta;
 
+  for (const k of CHAVES_APLICACAO) if (k in r) throw new Invalido('a IA não pode aplicar alterações: só sugerir (o usuário aceita no app).');
   if (r.versao !== 1) throw new Invalido('versão não suportada.');
   if (r.avaliacaoId !== pedido.avaliacaoId) throw new Invalido('avaliação diferente da pedida.');
   const tipo = pedido.tipo;
@@ -348,7 +413,7 @@ export function validarResposta(bruta, pedido) {
       ? `o relatório semanal aceita no máximo ${MAX_SUGESTOES_SEMANAL} ações.`
       : 'lista de sugestões inválida.');
   }
-  const ctx = { pedido, semanal, numeros: semanal ? numerosDoPedido(pedido) : new Set() };
+  const ctx = { pedido, semanal, numeros: semanal ? numerosDoPedido(pedido) : new Set(), fatos: fatosDeSessoes(pedido) };
   const ids = new Set();
   const limpas = sug.map((item) => {
     if (!ehObjeto(item)) throw new Invalido('sugestão inválida.');
