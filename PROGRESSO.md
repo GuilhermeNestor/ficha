@@ -64,6 +64,10 @@ Atualize este arquivo ao fim de cada etapa. Outra sessão deve conseguir continu
 |---|---|---|
 | servidor `npm test` (linha de base) | real | 69/69 |
 | servidor `e2e/semanal_e2e.js` | real | falhou (ambiente Windows) |
+| relógio `npm test` | real | 50/50 |
+| Flutter `pub get` / `analyze` / `test` | real | **falhou**: `share_plus ^13.3.1` incompatível com `file_picker <12` (win32). App nunca compilou após 14/12 → P1 |
+
+Observação: `app-relogio/node_modules/` (107 arquivos) está versionado no Git — remover do índice (P3).
 
 ## Pendências (P0–P3)
 
