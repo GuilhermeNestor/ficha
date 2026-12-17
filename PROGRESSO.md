@@ -12,7 +12,7 @@ Atualize este arquivo ao fim de cada etapa. Outra sessão deve conseguir continu
 | 2 Requisitos e contratos de segurança | fp-security | concluída (SEGURANCA.md; aguarda revisão do coordenador) |
 | 3a Servidor: rotas, sync, memória do Hermes | fp-developer | concluída (npm test 93/93; Flutter = 3b pendente) |
 | 3b Flutter (contratos da 3a, Credenciais, chat, conectividade) | fp-developer | concluída no código (analyze limpo, flutter test 57/57); falta aparelho real. Backup/ponte = Fase 4 |
-| 4 Componentes críticos de segurança | fp-security | pendente |
+| 4 Componentes críticos de segurança | fp-security | concluída no código (servidor 108/108, Flutter 77/77, relógio 54/54); falta EC2/aparelho |
 | 5 Integração e testes funcionais | fp-developer | pendente |
 | 6 Auditoria de segurança | fp-security | pendente |
 | 7 Revisão independente e documentação | coordenador | pendente |
@@ -77,6 +77,29 @@ senão `iniciarCaptura`); limites de taxa/falhas de login da tabela §3.3 não a
 **Não executado:** `teste_dart/rodar_todos.sh` (precisa de `libsqlite3.so.0` do Linux; no Windows os 7 arquivos falham ao abrir o banco; compilam com as importações novas); migração v7 em SQLite real e telas em aparelho; Keystore real; botão Tailscale.
 **Pedidos à Fase 4:** (1) canal nativo `fp/tailscale` (`abrir`, argumento `pacote`) na MainActivity e `<queries><package android:name="com.tailscale.ipn"/></queries>` no manifest; sem eles o botão mostra "abra o Tailscale manualmente";
 (2) revisar `credenciais.dart` e o comportamento do `flutter_secure_storage` 10 no Android (Keystore, backup automático desligado para `fp.*`); (3) `ponte.dart` ainda usa token fixo e `backup.dart` não criptografa (`fp.ponte.v1` já reservada em `Credenciais`).
+
+## Fase 4 — segurança (concluída no código; não commitada)
+
+**Servidor:** `src/tokens.js` (novo: `fp<tipo>_<id>_<segredo>`, SHA-256 com domínio, `dados/tokens.sqlite`, CLI `criar|listar|revogar|importar-env`),
+`src/auth.js` (novo: `criarAutenticador`; 401 idêntico; limites por token/rota da tabela §3.3; 20 falhas/min por IP do X-Forwarded-For só na socket pública → 429 por 10 min),
+`app.js` (usa auth.js; 429 com Retry-After; `igual`/`sha256` locais removidos), `index.js` (abre tokens.sqlite, exige token app ativo ou legado), `config.js` (`FP_TOKENS_LEGADO`,
+recusa 0 + variáveis, `API_TOKENS` deixou de ser obrigatório), `mcp.js` (`iniciarExecucao`, captura por execução, 20 chamadas/execução, lote ≤ 10), `log.js` (campos `tokenId/socket/rota/metodo`;
+valor com cara de credencial vira `[removido]`), `e2e/semanal_e2e.js` (FP_ARQUIVO_TOKENS no temporário), `.env.example`.
+**Deploy:** `deploy/ec2/etc/systemd/system/{fp,fp-hermes,agendar}.service` endurecidos (8081 interno, IMDS bloqueado, `LoadCredential` para o token agd, `InaccessiblePaths`),
+`deploy/fp.service`/`agendar.service` = cópias; Caddyfile **removido**; `tailscale/acl.hujson` + `serve.sh`; `ufw.sh` (só fecha SSH público com confirmação digitada);
+`journald.conf.d/fp.conf`, `logrotate.d/fp` (logs do Hermes), `apt.conf.d/52fp-unattended`; `backup/fp-backup.{sh,service,timer}` (age com chave pública), `fp-puxar-backup.sh` (pull pela máquina admin),
+`fp-restaurar.sh` (MANIFEST + integrity_check + /status em portas temporárias; `--aplicar` com rollback); `hermes/config.exemplo.yaml` (toolsets vazios, memória/skills off, max_turns 10 — "a validar");
+`INSTALACAO-EC2.md` (passo a passo; SSH público só fecha depois de validar VPN e SSM). `testar-ec2.sh` usa 8081 e Bearer fpagd_.
+**Flutter:** `backup.dart` v2 (Argon2id 19 MiB/t2/p1 + AES-256-GCM, cabeçalho em AAD, v1 lido com aviso, credenciais removidas na exportação e importação, fotos JPEG ≤ 20 MiB,
+`trocarComRollback`, `limparTemporarios`; aceitava só banco ≤ v6 → corrigido para v7), `ponte.dart` v2 (pareamento 120 s + código de 6 dígitos + confirmação; HMAC no corpo; anti-reenvio; pausa após 20 falhas;
+mensagens fixas), `main.dart` (senha do backup 2×, Parear/Confirmar/Cancelar, limpeza de `backup_tmp` no início), `credenciais.dart` (VACUUM após migrar; `tokenPonte` tolerante),
+`ajustes_sql.dart` + `banco.dart` (`expurgarApagados`), `AndroidManifest.xml` (sem `usesCleartextTraffic`, `networkSecurityConfig`, `<queries>` Tailscale), `res/xml/rede.xml`, `MainActivity.kt` (canal `fp/tailscale`, allowlist).
+**Dependências novas:** Flutter `cryptography ^2.9.0`, `crypto ^3.0.8`; relógio `@noble/hashes 1.8.0` (exata). Nenhuma no servidor.
+**Relógio:** `app-side/index.js` v2 (pareamento, HMAC, resposta sem MAC nunca vira ACK); páginas do relógio **não** alteradas.
+**Testes reais (Windows):** servidor `npm test` 108/108 (14 novos em `test/seguranca.test.js` + 1 estático do deploy); `node e2e/semanal_e2e.js` ok; Flutter `analyze` limpo, `flutter test` 77/77
+(novos: `backup_v2_test` 9, `ponte_test` 7, `manifesto_test` 4; credenciais +expurgo); relógio `npm test` 54/54 (app-side 7). Vetores HMAC cruzados Dart ↔ Node.
+**Simulado/pendente:** scripts de deploy só `bash -n` (sem age/zstd/systemd aqui); restauração com SQLite real, Keystore, Argon2id no aparelho, canal Tailscale e app-side no runtime Zepp (BigInt) — aparelho;
+toolsets do Hermes, `systemd-analyze security`, nmap externo — EC2. Uma execução de `npm test` do servidor travou uma vez (cancelada; as seguintes passaram) — observar na Fase 5.
 
 ## Decisões técnicas
 
