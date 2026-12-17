@@ -79,6 +79,10 @@ export function lerConfig(env = process.env) {
       modelo: env.AGENTE_MODELO ?? 'hermes-agent',
       timeoutMs: inteiro(env.AGENTE_TIMEOUT_MS, 240_000),
       limiteChatPorHora: inteiro(env.LIMITE_CHAT_POR_HORA, 30),
+      // Dono do token MCP configurado no Hermes (SEGURANCA §8, A-01). O Hermes lê o MCP com UM token fixo,
+      // de UM usuário: chat/revisão de qualquer outro usuário seria respondido com os dados do dono.
+      // O index.js preenche a partir do tokens.sqlite quando há exatamente um usuário com token mcp ativo.
+      usuario: env.AGENTE_USUARIO ?? '',
     },
     hermes: {
       url: env.HERMES_URL ?? '',

@@ -23,7 +23,7 @@ app (celular) --HTTPS/Tailscale--> API FP :8080 --> Hermes (127.0.0.1:8642) --MC
 2. Token MCP: `sudo -u fp node src/tokens.js criar --tipo mcp --usuario <nome>` (aparece uma vez).
 3. Copie `servidor/deploy/hermes/config.exemplo.yaml` para o `config.yaml` do Hermes e coloque o token
    no cabeçalho `Authorization` do servidor MCP `ficha` (URL `http://127.0.0.1:8081/mcp`).
-4. No `api.conf` do FP: `HERMES_MODO=agente`, `AGENTE_URL=http://127.0.0.1:8642`, `AGENTE_CHAVE`.
+4. No `api.conf` do FP: `HERMES_MODO=agente`, `AGENTE_URL=http://127.0.0.1:8642`, `AGENTE_CHAVE` e `AGENTE_USUARIO` (dono do token mcp do Hermes; o agente só atende esse usuário — SEGURANCA.md §8, A-01).
    `HERMES_MODO=demo` liga o simulador e marca toda resposta com `simulada:true`: só para teste.
 5. A VALIDAR na versão instalada do Hermes: nomes das chaves do YAML, `hermes tools` (lista de
    ferramentas ativas) e o teste "peça ao agente para rodar `id`": deve falhar por falta de ferramenta.

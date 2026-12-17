@@ -95,7 +95,11 @@ export function criarAgente({ config, fetchImpl = fetch, agora = Date.now }) {
     return { estado: ultimaVerificacao.ok ? 'verificado' : 'indisponivel', verificadoEm: ultimaVerificacao.em };
   }
 
+  /** O agente só atende o dono do token MCP do Hermes (cfg.usuario); sem dono definido, só em testes. */
+  const atende = (usuario) => !cfg.usuario || usuario === cfg.usuario;
+
   async function conversar({ usuario, texto, instrucoes, restanteMs = cfg.timeoutMs, idempotencia = null }) {
+    if (!atende(usuario)) throw new ErroProvedor('agente_outro_usuario', 'O agente deste servidor lê os dados de outro usuário.');
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), Math.min(cfg.timeoutMs, restanteMs));
     try {
@@ -214,5 +218,5 @@ export function criarAgente({ config, fetchImpl = fetch, agora = Date.now }) {
     return avaliar;
   }
 
-  return { conectado, demo, conversar, responderChat, criarRevisao, estado };
+  return { conectado, demo, atende, conversar, responderChat, criarRevisao, estado };
 }

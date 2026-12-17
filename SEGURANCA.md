@@ -714,3 +714,93 @@ Achados novos: (P3) `hash_canonico.dart` implementa SHA-256 à mão para o hash 
 (integridade, não segredo; tem teste dourado) — trocar por `package:crypto` quando a Fase 5 mexer
 nele. (P3) `app-relogio/node_modules/` versionado: `npm install` reescreveu fins de linha e trouxe
 `@noble/hashes` não versionado.
+
+## 8. Auditoria (Fase 6, fp-security, sobre HEAD 7812b31)
+
+Escopo: diff `ff58787..HEAD` (código da Fase 3 não auditado antes: `app.js`, `rotas.js`, `consultas.js`,
+`memoria.js`, `historico.js`, `agente.js`, `validar.js`, `prompt.js`; `sincronia.dart`, `conectividade.dart`,
+`ia_api.dart`, `ia_chat.dart`, `repositorio_banco.dart`, `transporte_http.dart`) contra §3, mais a varredura
+de todo o histórico Git da branch.
+
+### 8.1 Achados
+
+| ID | Sev. | Achado | Estado |
+|---|---|---|---|
+| A-01 | P1 | O Hermes consulta o MCP com **um** token `mcp` fixo (de um usuário). Com AGENTE_URL ligado, chat e revisão de **outro** usuário do app eram respondidos com os dados do dono do token (vazamento entre usuários; a evidência da revisão ficava vazia e o chat não valida evidência). | **Corrigido**: `config.agente.usuario` (`AGENTE_USUARIO`); `index.js` deduz do `tokens.sqlite` quando há exatamente 1 usuário com token mcp ativo e **recusa subir** se houver 0 ou 2+ sem `AGENTE_USUARIO`; `agente.conversar` recusa outro usuário (`agente_outro_usuario`, sem chamar o Hermes); `POST /chat` de outro usuário = 403 `agente_indisponivel_para_usuario`. Multiusuário real exige um Hermes (e token mcp) por usuário. |
+| A-02 | P3 | Esquema MCP: `desde` de `resumo_do_periodo`/`historico_de_medidas` sem `maxLength`/`pattern` (o valor já era validado por `dataParaMs` e truncado; sem impacto). | Corrigido (`...DATA`). |
+| A-03 | P3 | `ehLoopback` aceita o nome `localhost` (depende do `/etc/hosts`). O deploy usa `127.0.0.1` e o teste estático exige isso. | Aberto (registrado). |
+| A-04 | P3 | `POST /avaliar` em modo agente de usuário que não é o dono responde como IA indisponível (502), não 403. | Aberto (sem vazamento; só mensagem). |
+
+Sem achado nos demais pontos revisados:
+- SQL: tudo parametrizado. As interpolações são de listas fixas de tabelas, `COLS_CHAT` constante, placeholders `?` gerados ou `PRAGMA user_version` numérico.
+- IDOR: o usuário vem sempre do token; nenhuma ferramenta MCP aceita `usuario`, e todas as consultas recebem `usuario` do autenticador.
+- Limites:
+  - chat: `limite` de 1 a 100, mensagem até 2000 caracteres, 30 por hora;
+  - `caixa/lido`: até 200 ids;
+  - MCP: lote de até 10, 20 chamadas por execução, 64 KiB;
+  - corpos por rota.
+- Erros: as mensagens de `Invalido` ecoam só nomes de campo ou `idSeguro`; erros 500 são genéricos; o MCP devolve "Erro interno" fora de `ErroFerramenta`.
+- Texto livre: `limpar` remove caracteres de controle e põe teto de 80/300.
+- Prompt injection: o modelo só lê. Ações viram sugestões validadas por `validar.js` e só alteram a ficha com o aceite do usuário. Nada vindo do servidor grava a ficha sozinho no app.
+- Redirecionamento: `followRedirects=false` em `TransporteHttp` e `ProvedorHttp`; o token só segue para a própria origem.
+- Timing: `timingSafeEqual` / `igualConstante`.
+
+### 8.2 Validações exigidas (real = executado aqui; simulado = sem o serviço real; pendente)
+
+| Validação | Tipo | Teste / resultado |
+|---|---|---|
+| API não pública: bind | **real** | `auditoria.test.js` sobe `src/index.js` em processo próprio: as portas pública e interna aceitam conexão em 127.0.0.1 e a recusam em todo IPv4 não-loopback da máquina. `HOST=0.0.0.0` faz o processo terminar com erro antes de abrir a porta. |
+| API não pública: deploy | real (estático) | Nenhum arquivo de `deploy/` nem `.env.example` liga `FP_PERMITIR_HOST_EXTERNO` ou usa HOST diferente de 127.0.0.1. Continua valendo o teste de deploy da Fase 4 (Serve só para 8080, sem Funnel/Caddy, ACL). Na EC2: **pendente** (`ss -ltnp`, `nmap` de fora). |
+| Autenticação em todas as rotas | **real** | Percorre `ROTAS` inteira: 15 rotas × (sem token, lixo, revogado, cada tipo errado) → 401. Com a credencial certa, a rota existe; no outro socket, 404. Só `/saude` (interna) é aberta. |
+| Revogação de tokens | **real** | Revogado = 401 na requisição seguinte, em todas as rotas, além dos testes da Fase 4. Teste Dart de integração com revogação (Fase 5). |
+| Certificado inválido no cliente Dart | **real** | `tls_test.dart`: certificados gerados no teste pelo openssl local (EC P-256, 2 dias). Servidor `HttpServer.bindSecure` real. Casos: (1) autoassinado → `TransporteHttp` e `ProvedorHttp` recusam e o servidor não recebe nenhum pedido (o token não sai); (2) CA confiável com hostname errado → `HandshakeException`, com controle: mesma CA e hostname certo dá 200; (3) CA desconhecida pelo sistema → recusado; (4) estático: `lib/` sem `badCertificateCallback`/`HttpOverrides`/`SecurityContext`. Sem openssl, o grupo é pulado com o motivo. |
+| Backups sem credenciais | **real** | `auditoria_test.dart`: decifra o v2 e procura nos bytes de todas as entradas os ajustes `*token*/*segredo*/*chave*/*senha*` e o token do Keystore → ausentes. A cópia é limpa, o banco em uso não. As exportações (`prepararEnvioHistorico`, `exportarParaIA`, `exportarFichas`) também não levam segredos. |
+| Senha de backup incorreta | **real** | `abrirBackup`/`restaurar` → `SenhaOuArquivoInvalido`, banco intacto (este teste e `banco_real_test`). |
+| Isolamento do Hermes | real (estático) / **pendente** | Unidade systemd (sandbox, IMDS bloqueado, `InaccessiblePaths`) e `config.exemplo.yaml` (`api_server: []`, MCP só 8081, memória e skills desligadas) testados como texto. Novo: o agente atende só o dono do token mcp (A-01). Validar as chaves no Hermes instalado = S-01, **P0 pendente**. |
+| Proteção do MCP | **real** | Por HTTP: todas as ferramentas têm `additionalProperties:false`, nenhuma aceita `usuario`, nomes sem verbo de escrita e strings com `maxLength` ≤ 200. Entradas hostis (`' OR 1=1`, `DROP TABLE`, `%`, `_`, NUL, 5000 caracteres) em todo argumento de texto não produzem erro de SQL nem stack. Os dados de outro usuário (com nomes de "prompt injection") nunca aparecem; controle: o próprio dono vê os dele. Limites e isolamento por execução: testes da Fase 4. |
+| Recuperação após falhas | real / pendente | Rollback da restauração, queda no meio do PUT /historico e reinstalação do servidor com reenvio já são cobertos por testes reais (Fases 4 e 5). `fp-restaurar.sh` e `fp-backup.sh` só passaram por `bash -n`; **pendente** em Linux/EC2. |
+| Segredos no Git | **real** | Ver 8.3. |
+
+### 8.3 Varredura do histórico Git
+
+Comando: `git log -p` de toda a branch (54 commits, ~4,3 MB de patch, sem `app-relogio/node_modules`), com
+regex para:
+- chaves de provedor: `nvapi-`, `sk-`, `sk-or-v1-`, `ghp_`, `AKIA`/`ASIA`, `xox*-`, bot Telegram, `tskey-`, `AGE-SECRET-KEY-1`;
+- `-----BEGIN … PRIVATE KEY-----`;
+- tokens `fp(app|mcp|agd)_…` e `fpponte_`;
+- `VAR=valor` das variáveis sensíveis;
+- IPv4, `*.ts.net`, `sslip.io`/`nip.io`, `amazonaws.com`, e-mails;
+- nomes de arquivo `.env`, `.pem`, `.key`, `.p12`, `.jks`, `.db`, `.sqlite`, `id_rsa`.
+
+Resultado:
+- **nenhum segredo real**;
+- único token no formato: fixture `fpapp_0123456789ab_AAAA…` (teste);
+- variáveis só com placeholders (`SEU_TOKEN`, `nvapi-...`, `<API_SERVER_KEY>`);
+- IPs: 127.0.0.1, 169.254.169.254 (bloqueio IMDS), 10.0.2.2 (emulador), 0.0.0.0 (asserções), 192.168.0.10 e 100.x (casos de teste);
+- hostnames só de exemplo (`fp.exemplo.ts.net`, `fp.tail1234.ts.net`…);
+- nenhum `.env`/`.db`/`.pem`/chave versionado; só `.env.example`.
+
+Hashes de 40/64 hex no histórico são `revision:` do `.metadata` do Flutter e `sha256:` do `pubspec.lock`.
+
+### 8.4 Contagem dos testes desta fase (execução real, Windows)
+
+- Servidor `npm test`: **117/117**. Novos em `test/auditoria.test.js`: rotas, bind real, deploy estático, MCP hostil, A-01 ×2, varredura de log.
+- `e2e/semanal_e2e.js`: ok.
+- Flutter `analyze`: sem problemas. `flutter test`: **107/107**. Novos: `tls_test.dart` 5, `auditoria_test.dart` 2.
+- Relógio `npm test`: **54/54**.
+
+### 8.5 Riscos residuais e o que bloqueia produção
+
+Bloqueia produção (P0/P1):
+- **S-01 (P0)**: provar no Hermes instalado que `platform_toolsets.api_server: []` deixa o agente sem terminal, arquivos ou web, e que só o MCP `ficha` está exposto. Evidência: `hermes tools list` ou equivalente, e uma tentativa de usar terminal que falha.
+- Na EC2, antes de abrir para o celular:
+  - `ss -ltnp` mostra só 127.0.0.1:8080/8081/8642;
+  - porta 8080 fechada para fora;
+  - `tailscale serve status` sem Funnel;
+  - `systemd-analyze security fp fp-hermes`;
+  - restauração de teste com `fp-restaurar.sh`.
+
+Riscos residuais:
+- os R-01..R-13 de §5 continuam valendo;
+- R-14: multiusuário com agente exige um Hermes por usuário (A-01 só impede o vazamento);
+- R-15: o teste de certificado usa o openssl local; no Android a verificação é a do sistema, confirmar no aparelho com hostname errado.

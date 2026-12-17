@@ -25,6 +25,18 @@ const tokens = abrirTokens(config.arquivoTokens);
 if (tokens.ativos('app') === 0 && !(config.tokensLegado && config.tokens.size > 0)) {
   throw new Error('Nenhum token de app ativo. Crie um: sudo -u fp node src/tokens.js criar --tipo app --usuario <nome>');
 }
+// A-01 (SEGURANCA §8): o Hermes usa UM token mcp fixo; o agente só pode atender o dono desse token.
+if (config.agente.url && !config.agente.usuario) {
+  const donos = new Set([
+    ...tokens.listar().filter((t) => t.tipo === 'mcp').map((t) => t.usuario),
+    ...(config.tokensLegado ? [...config.tokensAgente.values()] : []),
+  ]);
+  if (donos.size !== 1) {
+    throw new Error('AGENTE_URL definido: informe AGENTE_USUARIO (dono do token mcp configurado no Hermes); '
+      + `há ${donos.size} usuário(s) com token mcp ativo.`);
+  }
+  config.agente.usuario = [...donos][0];
+}
 const autenticar = criarAutenticador({ config, store: tokens, legado: config.tokensLegado, limitar: true, log });
 const servidor = criarApp({ config, hermes, log, autenticar });
 

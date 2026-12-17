@@ -77,7 +77,7 @@ export const FERRAMENTAS = [
       type: 'object', additionalProperties: false, required: ['exercicio'],
       properties: {
         exercicio: { type: 'string', maxLength: 120, description: 'ID ou nome do exercício.' },
-        desde: { type: 'string', description: 'Só sessões a partir desta data (AAAA-MM-DD). A primeira sessão vem sempre.' },
+        desde: { ...DATA, description: 'Só sessões a partir desta data (AAAA-MM-DD). A primeira sessão vem sempre.' },
         limite: { type: 'integer', minimum: 1, maximum: 30, description: 'Quantas sessões recentes devolver. Padrão 6.' },
       },
     },
@@ -90,7 +90,7 @@ export const FERRAMENTAS = [
       type: 'object', additionalProperties: false, required: ['tipo'],
       properties: {
         tipo: { type: 'string', enum: ['peso', 'gordura', 'cintura'] },
-        desde: { type: 'string', description: 'Só medidas a partir desta data (AAAA-MM-DD).' },
+        desde: { ...DATA, description: 'Só medidas a partir desta data (AAAA-MM-DD).' },
       },
     },
   },

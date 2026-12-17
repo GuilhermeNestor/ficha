@@ -275,6 +275,12 @@ export function criarApp({
       responder(c.res, 422, { erro: 'mensagem_invalida', detalhe: 'Envie "mensagem" (até 2000 caracteres) e "id" (8 a 64 letras, números, _ ou -).' });
       return;
     }
+    // A-01: o Hermes lê o MCP como um único usuário; outro usuário nunca recebe resposta com dados alheios.
+    if (agente.conectado && agente.atende && !agente.atende(u)) {
+      log('chat', { usuario: u, status: 403, codigo: 'agente_outro_usuario' });
+      responder(c.res, 403, { erro: 'agente_indisponivel_para_usuario' });
+      return;
+    }
     const jaTem = historico.chatObter(u, idMsg);
     if (jaTem) { // mesmo envio repetido (rede ruim): não chama o agente de novo
       responder(c.res, 200, { id: `${idMsg}_r`, repetido: true });

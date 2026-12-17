@@ -14,7 +14,7 @@ Atualize este arquivo ao fim de cada etapa. Outra sessão deve conseguir continu
 | 3b Flutter (contratos da 3a, Credenciais, chat, conectividade) | fp-developer | concluída no código (analyze limpo, flutter test 57/57); falta aparelho real. Backup/ponte = Fase 4 |
 | 4 Componentes críticos de segurança | fp-security | concluída no código (servidor 108/108, Flutter 77/77, relógio 54/54); falta EC2/aparelho |
 | 5 Integração e testes funcionais | fp-developer | concluída no código (servidor 110/110 + e2e, relógio 54/54, Flutter 100/100, analyze limpo); falta Linux/EC2/aparelho/Hermes real |
-| 6 Auditoria de segurança | fp-security | pendente |
+| 6 Auditoria de segurança | fp-security | concluída no código (servidor 117/117 + e2e, Flutter 107/107, relógio 54/54, analyze limpo); 1 P1 corrigido (A-01); S-01 (P0) e verificações na EC2 pendentes |
 | 7 Revisão independente e documentação | coordenador | pendente |
 
 ## Resumo técnico (para os agentes — evita releitura)
@@ -111,6 +111,41 @@ toolsets do Hermes, `systemd-analyze security`, nmap externo — EC2. Uma execu�
 **Docs:** `docs/GUIA-HERMES-MCP.md`, `docs/GUIA-TAILSCALE-ANDROID.md`, `docs/RELATORIO-TESTES.md`; atualizados `servidor/LEIA-ME.md` (sem Caddy, tokens por CLI) e `docs/PROJETO.md` (estado de 17/12).
 **Defeitos:** nenhum em criptografia/auth/tokens/ponte/backup cifrado. Corrigido: `rodar.sh` reescrevia arquivo versionado (P2). Sem conserto (P3): `teste_dart/tool/verificar_backup.dart` usa a API do backup v1; `hash_canonico.dart` ainda implementa SHA-256 à mão (`package:crypto` já é dependência; teste dourado cobre).
 **Não executado:** `rodar_todos.sh` (precisa de Linux); Linux/EC2/Hermes real/aparelho/relógio físico/custo real. Detalhe em `docs/RELATORIO-TESTES.md`.
+
+## Fase 6 — auditoria de segurança (concluída no código; não commitada)
+
+Detalhes em SEGURANCA.md §8.
+
+**Escopo:** diff `ff58787..HEAD` e todo o histórico Git da branch.
+
+**Achados e correções:**
+- **A-01 (P1), corrigido.** Com o agente ligado, um usuário que não é o dono do token mcp do Hermes recebia respostas feitas com os dados do dono.
+  - Agora existe `AGENTE_USUARIO`, deduzido do `tokens.sqlite` quando há um único dono; o servidor não sobe se o dono for ambíguo.
+  - `POST /chat` de outro usuário recebe 403.
+  - `agente.conversar` recusa outro usuário sem chamar o Hermes.
+  - Arquivos: `servidor/src/{config,agente,app,index}.js`, `.env.example`, `docs/GUIA-HERMES-MCP.md`.
+- **A-02 (P3), corrigido.** Faltava `maxLength`/`pattern` em `desde` no esquema MCP.
+- **A-03 e A-04 (P3), abertos.** `localhost` é aceito como loopback; `/avaliar` de usuário que não é o dono responde 502 em vez de 403.
+
+**Novos testes:**
+- `servidor/test/auditoria.test.js` (7): auth percorrendo toda a tabela de rotas, bind real de `src/index.js`, deploy estático, MCP com entrada hostil e isolamento entre usuários, A-01 ×2, log.
+- `app-celular/test/tls_test.dart` (5): servidor TLS local com certificados gerados pelo openssl no teste (autoassinado, hostname errado, CA desconhecida); estático sem `badCertificateCallback`.
+- `app-celular/test/auditoria_test.dart` (2): backup v2 decifrado e exportações sem credenciais; senha errada recusada.
+
+**Varredura do Git:** nenhum segredo, chave, `.env`, `.db` ou `.pem`, IP real ou hostname real. Só fixtures e placeholders.
+
+**Suítes (real, Windows):**
+
+| Suíte | Resultado |
+|---|---|
+| Servidor | 117/117 + e2e ok |
+| Flutter | analyze limpo, 107/107 |
+| Relógio | 54/54 |
+
+**Bloqueia produção:**
+- S-01 (P0): validar no Hermes instalado que ele não tem ferramentas além do MCP.
+- Verificações na EC2: `ss -ltnp`, Serve sem Funnel, `systemd-analyze security`, restauração de teste.
+- Não executado: Linux/EC2, Hermes real, aparelho e relógio físicos.
 
 ## Decisões técnicas
 
