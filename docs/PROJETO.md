@@ -101,7 +101,7 @@ o mesmo treino. Nunca usar dados reais como fixture versionada.
 
 ## Entrega de 14/12/2026 (branch v4-estabilizacao)
 
-Commits de 7a7d769 a este. Banco continua na versão 6 (sem migração nova).
+Commits de 7a7d769 a este. (Histórico: o banco estava na versão 6; passou à 7 na Fase 3b, ver o estado de 17/12/2026 abaixo.)
 Situação: **no Git**. Nada instalado nem validado em aparelho.
 
 | Área | O que mudou | Verificado aqui |
@@ -142,6 +142,17 @@ sh teste_dart/rodar_todos.sh
 - Tudo que depende do Balance físico: tela apagada, bateria, travamentos, precisão real.
 - Paginação do chat (pendência 2), ligação sugestão→sessão testada (4) e estado real do agente (5) dependem do servidor.
 - Token fixo entre app-side e celular (loopback) continua no código.
+
+## Estado de 17/12/2026 (Fases 3 a 5, branch v4-estabilizacao)
+
+Tudo abaixo foi **executado no Windows**; nada foi executado em Linux, EC2, Hermes real, provedor pago nem aparelho Android/relógio.
+
+- **Servidor:** rotas por socket (8080 app; 8081 `/mcp`, `/interno`, `/saude`), tokens por hash (`src/tokens.js`), `GET /status`, chat paginado, sincronização por registro com conflito de ficha e reconciliação, consentimentos independentes, configuração versionada, memória do Hermes, avaliação semanal agendada (domingo 18h America/Sao_Paulo). `npm test` 110/110 e `e2e/semanal_e2e.js` ok (modelo falso).
+- **Celular:** banco na **versão 7** (tabelas `conflitos_ia`, `sync_rejeitados`; migração só com `CREATE TABLE IF NOT EXISTS`). Token do servidor no Keystore (`credenciais.dart`), https obrigatório em release, motor de sincronização (`sincronia.dart`), indicador de conectividade (`conectividade.dart`), backup v2 cifrado, ponte do relógio v2 com pareamento e HMAC.
+- **Relógio:** app-side v2 (`@noble/hashes`), páginas do relógio sem alteração. `npm test` 54/54. A atualização de lista/pausa/retomada continua adiada pelo responsável.
+- **Testes de integração (Fase 5):** o cliente Dart real fala com o servidor Node real em loopback (`test/integracao_servidor_test.dart`); SQLite real no Windows por `sqflite_common_ffi` (`test/banco_real_test.dart`: migrações v1/v6 para v7, offline, backup v2, restauração, rollback); app-side real do relógio contra a ponte.dart real (`test/ponte_relogio_real_test.dart`). Lista completa e contagens: `docs/RELATORIO-TESTES.md`.
+- **Como rodar:** `cd app-celular && flutter analyze && flutter test` (precisa de `node` no PATH; os testes de integração sobem processos Node). `teste_dart/rodar_todos.sh` é legado e exige Linux (`libsqlite3.so.0`); parte dos scripts está desatualizada em relação ao backup v2.
+- **Guias:** `docs/GUIA-HERMES-MCP.md`, `docs/GUIA-TAILSCALE-ANDROID.md`, `servidor/deploy/INSTALACAO-EC2.md`, `SEGURANCA.md`.
 
 ## Atualização deste guia
 

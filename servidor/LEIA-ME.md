@@ -6,14 +6,15 @@ O contrato completo está no `PERSONAL_IA.md` do app. Sem dependências: só Nod
 ## Rodar local (modo demonstração, sem IA)
 
 ```bash
-cp .env.example .env        # troque API_TOKENS por um token longo
+cp .env.example .env        # defina HERMES_MODO=demo e FP_ARQUIVO_TOKENS
+node src/tokens.js criar --tipo app --usuario teste   # guarde o token (aparece uma vez)
 node --env-file=.env src/index.js
 curl http://127.0.0.1:8080/saude
-npm test                    # 24 testes
+npm test                    # 110 testes (Windows, 17/12/2026)
 ```
 
 No app: Personal → Ajustes → Hermes → URL `http://10.0.2.2:8080/avaliar` (emulador Android) e o token.
-Celular real: precisa de HTTPS (veja abaixo). O app só aceita http para localhost.
+Celular real: HTTPS pelo Tailscale (veja `docs/GUIA-TAILSCALE-ANDROID.md`). O app de release só aceita https; http só para localhost/emulador em build de depuração.
 
 ## Ligar no Nemotron (NVIDIA)
 
@@ -42,30 +43,24 @@ raciocínio é controlado por `reasoning_effort`. Se vier `<think>...</think>` n
 `HERMES_CORPO_EXTRA`. Qualquer API compatível com `/v1/chat/completions` serve. Um formato diferente
 (ex.: a API de mensagens da Anthropic) pede um adaptador novo em `src/hermes.js`.
 
-## Subir na EC2 (Ubuntu 22.04/24.04)
+## Subir na EC2 (Ubuntu LTS)
+
+Use **`deploy/INSTALACAO-EC2.md`** (passo a passo atual). Em resumo: a API escuta só em `127.0.0.1`
+(8080 = app, 8081 = `/mcp`, `/interno`, `/saude`), é publicada apenas no tailnet pelo Tailscale Serve
+(`deploy/tailscale/serve.sh`), roda sob systemd endurecido, com backups cifrados (`age`) puxados pela
+máquina administrativa. **Não há Caddy nem porta pública.** Nada disso foi executado em uma EC2 real nesta
+revisão: os scripts só passaram em `bash -n` e em testes estáticos.
+
+Tokens (hash em `tokens.sqlite`):
 
 ```bash
-# 1. Node 22.13+ e Caddy
-sudo apt update && sudo apt install -y nodejs npm caddy
-node --version   # precisa ser 22.13 ou maior; se não for, instale pelo NodeSource
-
-# 2. Código
-sudo useradd --system --home /opt/personal-ia --shell /usr/sbin/nologin iapersonal
-sudo mkdir -p /opt/personal-ia && sudo cp -r src deploy test package.json .env.example /opt/personal-ia/
-cd /opt/personal-ia && sudo cp .env.example .env && sudo nano .env   # token, modo, URL do Hermes
-sudo chown -R iapersonal: /opt/personal-ia && sudo chmod 600 /opt/personal-ia/.env
-
-# 3. Serviço
-sudo cp deploy/ia-personal.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now ia-personal
-sudo systemctl status ia-personal
-
-# 4. HTTPS: edite o domínio no Caddyfile e instale
-sudo cp Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
-curl https://ia.SEU-DOMINIO.com.br/saude
+sudo -u fp node src/tokens.js criar --tipo app --usuario NOME   # app do celular (fpapp_...)
+sudo -u fp node src/tokens.js criar --tipo mcp --usuario NOME   # Hermes -> MCP (fpmcp_...)
+sudo -u fp node src/tokens.js listar | revogar <id>
 ```
 
-Security Group: abra só 80 e 443 (e 22 para você). A porta 8080 fica fechada: a API escuta em 127.0.0.1.
+`API_TOKENS`, `AGENTE_TOKENS` e `AGENDA_SEGREDO` são legado (`importar-env`, depois `FP_TOKENS_LEGADO=0`).
+`HERMES_MODO` é obrigatório: `agente`, `openai` ou `demo` (simulador; toda resposta sai com `simulada:true`).
 
 ## O que o servidor garante
 
@@ -89,7 +84,6 @@ Security Group: abra só 80 e 443 (e 22 para você). A porta 8080 fica fechada: 
   (OpenAI/Anthropic/NVIDIA); o do servidor é a segunda camada.
 - **Privacidade:** recusa (422) pedido com nome, nascimento, observações, fotos ou dados de sensor.
   O log guarda só metadados (usuário, id da avaliação, tipo, status, tempo, tamanhos); nunca o conteúdo.
-  O Caddyfile também não registra corpo.
 - **Resposta validada:** o servidor confere a resposta do modelo com as mesmas regras do app (IDs de
   exercício e sessão existem no pedido, limites, evidência obrigatória, aumento de carga ≤ 25%...) e
   descarta campos desconhecidos. Resposta inválida: 1 tentativa de reparo (`HERMES_REPARO=1`) e depois 502.
@@ -99,8 +93,9 @@ Security Group: abra só 80 e 443 (e 22 para você). A porta 8080 fica fechada: 
 ## Limites desta versão
 
 - Estado (idempotência e cota) em memória: reinício zera.
-- Não há painel nem cadastro de usuários: os tokens ficam no `.env`.
-- Teste com o Hermes real ainda precisa ser feito por você (URL/modelo/chave são seus).
+- Não há painel: os tokens são geridos pelo CLI `src/tokens.js` (hash em `tokens.sqlite`).
+- Teste com o Hermes real e com o provedor pago **não foi feito** (ver `docs/GUIA-HERMES-MCP.md`, seção 6).
+- Testes executados só em Windows; Linux/EC2 pendentes (ver `docs/RELATORIO-TESTES.md`).
 
 ---
 
@@ -174,25 +169,25 @@ O agendador interno (timer a cada minuto dentro do serviço) basta, desde que a 
 reforçar ou usar o serviço de agenda da AWS, chame o endpoint idempotente com o segredo:
 
 ```
-POST http://127.0.0.1:8080/interno/agendar     (header X-Agenda-Segredo: <AGENDA_SEGREDO>)
+POST http://127.0.0.1:8081/interno/agendar     (Authorization: Bearer fpagd_...; legado: X-Agenda-Segredo)
 ```
 
 - **systemd timer** (na própria EC2): `deploy/agendar.service` + `deploy/agendar.timer`.
 - **EventBridge Scheduler**: regra `cron(0 21 ? * SUN *)` (domingo 18h de Brasília) chamando, por exemplo,
   uma Lambda ou um comando SSM Run Command que faz o `curl` acima na instância. O endpoint **não** é exposto
-  pela internet (o `Caddyfile` devolve 404 para `/interno`).
+  pela internet (/interno só existe na socket interna 8081).
 - Qualquer combinação é segura: duplicar disparo não duplica chamada.
 
 ## Testar na EC2 sem esperar uma semana
 
 ```bash
 # 1) .env: um usuário de teste, para não mexer nos dados reais
-#    API_TOKENS=guilherme:SEU_TOKEN,teste:OUTRO_TOKEN_COM_24_OU_MAIS_CARACTERES
-#    AGENDA_SEGREDO=$(openssl rand -hex 24)
-sudo systemctl restart ia-personal
+#    crie um usuário de teste: node src/tokens.js criar --tipo app --usuario teste
+#    e um token agd: node src/tokens.js criar --tipo agd
+sudo systemctl restart fp
 
 # 2) roda o roteiro (usa dois "treinos" de exemplo com duas fichas)
-cd /opt/ia-personal
+cd /opt/fp
 TOKEN_TESTE=OUTRO_TOKEN AGENDA_SEGREDO=... ./deploy/testar-ec2.sh
 ```
 

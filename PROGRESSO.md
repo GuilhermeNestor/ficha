@@ -13,7 +13,7 @@ Atualize este arquivo ao fim de cada etapa. Outra sessão deve conseguir continu
 | 3a Servidor: rotas, sync, memória do Hermes | fp-developer | concluída (npm test 93/93; Flutter = 3b pendente) |
 | 3b Flutter (contratos da 3a, Credenciais, chat, conectividade) | fp-developer | concluída no código (analyze limpo, flutter test 57/57); falta aparelho real. Backup/ponte = Fase 4 |
 | 4 Componentes críticos de segurança | fp-security | concluída no código (servidor 108/108, Flutter 77/77, relógio 54/54); falta EC2/aparelho |
-| 5 Integração e testes funcionais | fp-developer | pendente |
+| 5 Integração e testes funcionais | fp-developer | concluída no código (servidor 110/110 + e2e, relógio 54/54, Flutter 100/100, analyze limpo); falta Linux/EC2/aparelho/Hermes real |
 | 6 Auditoria de segurança | fp-security | pendente |
 | 7 Revisão independente e documentação | coordenador | pendente |
 
@@ -100,6 +100,17 @@ mensagens fixas), `main.dart` (senha do backup 2×, Parear/Confirmar/Cancelar, l
 (novos: `backup_v2_test` 9, `ponte_test` 7, `manifesto_test` 4; credenciais +expurgo); relógio `npm test` 54/54 (app-side 7). Vetores HMAC cruzados Dart ↔ Node.
 **Simulado/pendente:** scripts de deploy só `bash -n` (sem age/zstd/systemd aqui); restauração com SQLite real, Keystore, Argon2id no aparelho, canal Tailscale e app-side no runtime Zepp (BigInt) — aparelho;
 toolsets do Hermes, `systemd-analyze security`, nmap externo — EC2. Uma execução de `npm test` do servidor travou uma vez (cancelada; as seguintes passaram) — observar na Fase 5.
+
+## Fase 5 — integração e testes funcionais (concluída no código; não commitada)
+
+**Novos testes (Flutter):** `integracao_servidor_test.dart` (11; sobe o servidor Node real via `servidor/e2e/ajudante_dart.mjs`, `HERMES_MODO=demo`, banco temporário, token criado por `tokens.js`, cliente Dart real + SQLite real),
+`banco_real_test.dart` (8; migrações v1/v6 para v7, offline, backup v2, restauração e rollback pela API pública), `ponte_relogio_real_test.dart` (4; app-side real em Node via `app-relogio/test/cliente_ponte.mjs` contra a ponte.dart real).
+**Servidor:** `test/fase5.test.js` (2: zero chamadas ao modelo em sync/estado/status/caixa/uso/chat/config; 8 execuções MCP simultâneas sem mistura). Agendador, memória, custos e MCP por execução já estavam cobertos (fase3/app/seguranca) e foram conferidos.
+**Infra de teste:** `sqflite_common_ffi` em dev_dependencies (o pacote `sqlite3` baixa o binário pelo hook oficial do pub; nada de fonte não oficial); `teste_dart/rodar.sh` grava o mapa de pacotes em arquivo temporário e usa caminho Windows (`teste_dart/packages.json` saiu do Git e do .gitignore);
+`.gitattributes` força LF em *.sh, *.service, *.timer, *.yaml, *.yml, *.hujson e deploy/**.
+**Docs:** `docs/GUIA-HERMES-MCP.md`, `docs/GUIA-TAILSCALE-ANDROID.md`, `docs/RELATORIO-TESTES.md`; atualizados `servidor/LEIA-ME.md` (sem Caddy, tokens por CLI) e `docs/PROJETO.md` (estado de 17/12).
+**Defeitos:** nenhum em criptografia/auth/tokens/ponte/backup cifrado. Corrigido: `rodar.sh` reescrevia arquivo versionado (P2). Sem conserto (P3): `teste_dart/tool/verificar_backup.dart` usa a API do backup v1; `hash_canonico.dart` ainda implementa SHA-256 à mão (`package:crypto` já é dependência; teste dourado cobre).
+**Não executado:** `rodar_todos.sh` (precisa de Linux); Linux/EC2/Hermes real/aparelho/relógio físico/custo real. Detalhe em `docs/RELATORIO-TESTES.md`.
 
 ## Decisões técnicas
 
