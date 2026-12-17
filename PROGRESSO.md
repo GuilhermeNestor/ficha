@@ -9,13 +9,13 @@ Atualize este arquivo ao fim de cada etapa. Outra sessão deve conseguir continu
 | Fase | Responsável | Estado |
 |---|---|---|
 | 1 Análise, versionamento, plano | coordenador | concluída |
-| 2 Requisitos e contratos de segurança | fp-security | concluída (SEGURANCA.md; aguarda revisão do coordenador) |
+| 2 Requisitos e contratos de segurança | fp-security | concluída (SEGURANCA.md revisado pelo coordenador) |
 | 3a Servidor: rotas, sync, memória do Hermes | fp-developer | concluída (npm test 93/93; Flutter = 3b pendente) |
 | 3b Flutter (contratos da 3a, Credenciais, chat, conectividade) | fp-developer | concluída no código (analyze limpo, flutter test 57/57); falta aparelho real. Backup/ponte = Fase 4 |
 | 4 Componentes críticos de segurança | fp-security | concluída no código (servidor 108/108, Flutter 77/77, relógio 54/54); falta EC2/aparelho |
 | 5 Integração e testes funcionais | fp-developer | concluída no código (servidor 110/110 + e2e, relógio 54/54, Flutter 100/100, analyze limpo); falta Linux/EC2/aparelho/Hermes real |
 | 6 Auditoria de segurança | fp-security | concluída no código (servidor 117/117 + e2e, Flutter 107/107, relógio 54/54, analyze limpo); 1 P1 corrigido (A-01); S-01 (P0) e verificações na EC2 pendentes |
-| 7 Revisão independente e documentação | coordenador | pendente |
+| 7 Revisão independente e documentação | coordenador | concluída (correção do 413 sem drenar corpo, A-03, relatório de testes com o item 11) |
 
 ## Resumo técnico (para os agentes — evita releitura)
 
@@ -30,8 +30,7 @@ Atualize este arquivo ao fim de cada etapa. Outra sessão deve conseguir continu
   `agente.js` = cliente do Hermes Agent; `hermes.js` = adaptador OpenAI-compatível
   (tem fallback `mock.js`); `automatico.js` = agendador semanal; `prompt.js`, `resumo.js`
   (estatísticas determinísticas), `validar.js` (validação), `uso.js` (custos).
-- `mcp.js` guarda a "captura" de evidências num `Map` por **usuário**: uma consulta de
-  chat concorrente entra na evidência da avaliação (bug confirmado por leitura).
+- (Corrigido na Fase 4) `mcp.js` guardava a captura por usuário; agora é por execução.
 - Deploy atual: Caddy público (sslip.io) com lista de rotas, `fp.service` (usuário fp,
   /opt/fp), `fp-hermes.service` (usuário fp-hermes, `hermes gateway run`), configs em
   `/etc/fp/*.conf`. Timer `agendar.timer`.
@@ -45,7 +44,7 @@ Atualize este arquivo ao fim de cada etapa. Outra sessão deve conseguir continu
 - Testes executados na Fase 1: servidor `npm test` **69/69**. `e2e/semanal_e2e.js` falhou
   no Windows (spawn de `process.execPath` aponta para node inexistente) — investigar.
 
-## Fase 3a — servidor (concluída; não commitada)
+## Fase 3a — servidor (concluída; commitada)
 
 **Arquivos novos:** `src/rotas.js` (tabela de rotas), `src/ambiente.js` (HERMES_MODO obrigatório, FUSO_IANA, PORT_INTERNA), `src/fuso.js` (fuso IANA),
 `src/memoria.js` (recomendações, resumos, fatos), `test/fase3.test.js` (24 testes), `test/fixtures/perfil-ficticio/gerar.js` (6 meses, seed fixa).
@@ -60,7 +59,7 @@ decide com `resolverConflitos`); `medidasAutorizadas:true` legado não desfaz re
 senão `iniciarCaptura`); limites de taxa/falhas de login da tabela §3.3 não aplicados (auth.js); `mcp.js` ainda não limita 20 chamadas/execução; `tools/list` tem 11 ferramentas (SEGURANCA §3.10 dizia 4: atualizar).
 **Testes reais (Windows):** `npm test` 93/93 (14 agente + 55 app + 24 fase3); `node e2e/semanal_e2e.js` ok. Nenhuma chamada paga; Linux não executado.
 
-## Fase 3b — Flutter (concluída no código; não commitada)
+## Fase 3b — Flutter (concluída no código; commitada)
 
 **Dependências:** `share_plus ^12.0.2` (a ^13 exige win32 incompatível com `file_picker`), `file_picker` resolve em 11.0.3 (`FilePicker.pickFiles`, sem `.platform`), `flutter_secure_storage ^10.3.4`.
 `analysis_options.yaml`: exclui `teste_dart/` e `tool/` (scripts avulsos) e silencia 6 lints de estilo antigos (P3).
@@ -78,7 +77,7 @@ senão `iniciarCaptura`); limites de taxa/falhas de login da tabela §3.3 não a
 **Pedidos à Fase 4:** (1) canal nativo `fp/tailscale` (`abrir`, argumento `pacote`) na MainActivity e `<queries><package android:name="com.tailscale.ipn"/></queries>` no manifest; sem eles o botão mostra "abra o Tailscale manualmente";
 (2) revisar `credenciais.dart` e o comportamento do `flutter_secure_storage` 10 no Android (Keystore, backup automático desligado para `fp.*`); (3) `ponte.dart` ainda usa token fixo e `backup.dart` não criptografa (`fp.ponte.v1` já reservada em `Credenciais`).
 
-## Fase 4 — segurança (concluída no código; não commitada)
+## Fase 4 — segurança (concluída no código; commitada)
 
 **Servidor:** `src/tokens.js` (novo: `fp<tipo>_<id>_<segredo>`, SHA-256 com domínio, `dados/tokens.sqlite`, CLI `criar|listar|revogar|importar-env`),
 `src/auth.js` (novo: `criarAutenticador`; 401 idêntico; limites por token/rota da tabela §3.3; 20 falhas/min por IP do X-Forwarded-For só na socket pública → 429 por 10 min),
@@ -101,7 +100,7 @@ mensagens fixas), `main.dart` (senha do backup 2×, Parear/Confirmar/Cancelar, l
 **Simulado/pendente:** scripts de deploy só `bash -n` (sem age/zstd/systemd aqui); restauração com SQLite real, Keystore, Argon2id no aparelho, canal Tailscale e app-side no runtime Zepp (BigInt) — aparelho;
 toolsets do Hermes, `systemd-analyze security`, nmap externo — EC2. Uma execução de `npm test` do servidor travou uma vez (cancelada; as seguintes passaram) — observar na Fase 5.
 
-## Fase 5 — integração e testes funcionais (concluída no código; não commitada)
+## Fase 5 — integração e testes funcionais (concluída no código; commitada)
 
 **Novos testes (Flutter):** `integracao_servidor_test.dart` (11; sobe o servidor Node real via `servidor/e2e/ajudante_dart.mjs`, `HERMES_MODO=demo`, banco temporário, token criado por `tokens.js`, cliente Dart real + SQLite real),
 `banco_real_test.dart` (8; migrações v1/v6 para v7, offline, backup v2, restauração e rollback pela API pública), `ponte_relogio_real_test.dart` (4; app-side real em Node via `app-relogio/test/cliente_ponte.mjs` contra a ponte.dart real).
@@ -112,7 +111,7 @@ toolsets do Hermes, `systemd-analyze security`, nmap externo — EC2. Uma execu�
 **Defeitos:** nenhum em criptografia/auth/tokens/ponte/backup cifrado. Corrigido: `rodar.sh` reescrevia arquivo versionado (P2). Sem conserto (P3): `teste_dart/tool/verificar_backup.dart` usa a API do backup v1; `hash_canonico.dart` ainda implementa SHA-256 à mão (`package:crypto` já é dependência; teste dourado cobre).
 **Não executado:** `rodar_todos.sh` (precisa de Linux); Linux/EC2/Hermes real/aparelho/relógio físico/custo real. Detalhe em `docs/RELATORIO-TESTES.md`.
 
-## Fase 6 — auditoria de segurança (concluída no código; não commitada)
+## Fase 6 — auditoria de segurança (concluída no código; commitada)
 
 Detalhes em SEGURANCA.md §8.
 
@@ -155,32 +154,77 @@ Detalhes em SEGURANCA.md §8.
    `teste-backup/` não é base.
 3. Subagentes chamados com modelo explícito (sonnet/opus). Sem agentes extras.
 
-## Commits
+## Fase 7 — revisão independente (coordenador)
 
-| Commit | Descrição |
-|---|---|
-| 4481494 | servidor: importa a versão oficial da EC2 (sanitizada) |
+- Reexecutei todas as suítes após cada fase (nunca aceitei só o relatório do agente).
+- Achado novo: `npm test` falhava ~1 em 8 execuções (`fetch failed`). Causa: o servidor respondia 413
+  e fechava a conexão sem drenar o corpo, gerando RST; o app veria "falha de rede" e repetiria o envio
+  indefinidamente. Corrigido em `servidor/src/app.js` (drena até 2 MiB antes de responder). 6 execuções
+  seguidas sem falha.
+- A-03 (P3) corrigido: `localhost` não conta mais como loopback (`servidor/src/ambiente.js`).
+- Varredura própria do histórico da branch (padrões de chaves de provedores, AWS, age, Tailscale,
+  GitHub, Telegram, IP público antigo, arquivos .env/.db/.pem/.jks): nada encontrado.
+- `docs/RELATORIO-TESTES.md`: correspondência linha a linha com o item 11 do pedido.
 
-## Testes
+## Commits (branch v4-estabilizacao)
 
-| Teste | Tipo | Resultado |
+`git log --oneline 433afe2..HEAD` lista todos. Principais: 4481494 (servidor importado), ff58787
+(SEGURANCA.md), ec86267..7316d55 (Fase 3a), 771c0c3..4a93b2b (Fase 3b), 285b780..ff947c0 (Fase 4),
+ae907ab..7812b31 (Fase 5), auditoria da Fase 6 e revisão da Fase 7 em seguida.
+
+## Testes (última execução, Windows 11, Node 22.23, Flutter estável)
+
+| Suíte | Tipo | Resultado |
 |---|---|---|
-| servidor `npm test` (linha de base) | real | 69/69 |
-| servidor `e2e/semanal_e2e.js` | real | falhou (ambiente Windows) |
-| relógio `npm test` | real | 50/50 |
-| Flutter `pub get` / `analyze` / `test` (linha de base) | real | **falhou**: `share_plus ^13.3.1` incompatível com `file_picker <12` (win32) → resolvido na 3b |
-| Flutter `pub get` / `analyze` / `test` (Fase 3b) | real | ok / sem problemas / 57 de 57 |
+| Servidor `npm test` | real (modelo falso) | 117/117 |
+| Servidor `e2e/semanal_e2e.js` | real (modelo falso) | ok |
+| Relógio `npm test` | real (mocks do Zepp) | 54/54 |
+| Flutter `analyze` / `test` | real | sem problemas / 107/107 |
+| Linha de base antes do trabalho | real | servidor 69/69; relógio 50/50; Flutter não resolvia dependências |
 
-Observação: `app-relogio/node_modules/` (107 arquivos) está versionado no Git — remover do índice (P3).
+Detalhe real/simulado/pendente: `docs/RELATORIO-TESTES.md`.
 
 ## Pendências (P0–P3)
 
-Achados de segurança S-01..S-17 (P0–P3) em SEGURANCA.md §2. Decisões do usuário pendentes em SEGURANCA.md §6.
+**P0 — bloqueia produção**
+- S-01: provar no Hermes instalado na EC2 que o agente não tem terminal, arquivos nem web, só o MCP
+  `ficha` (`servidor/deploy/hermes/config.exemplo.yaml` está marcado "a validar").
+
+**P1 — impede uso confiável em produção (validações críticas não realizadas)**
+- EC2: aplicar `servidor/deploy/INSTALACAO-EC2.md`; conferir `ss -ltnp` só 127.0.0.1, `tailscale serve status`
+  sem Funnel, Security Groups IPv4/IPv6, `systemd-analyze security`, backup `age` e uma restauração de teste.
+- Em produção com agente: definir `AGENTE_USUARIO` (ou um único dono de token mcp).
+- Aparelho Android: Keystore real, migração do `ia_token`, tempo do Argon2id (meta ≤ 3 s), canal Tailscale,
+  VPN sempre ativa, telas novas, instalação do APK assinado com a chave definitiva.
+- Relógio físico / runtime Zepp: app-side v2 (`@noble/hashes` precisa de BigInt) e pareamento. Celular e
+  relógio devem ser atualizados juntos.
+- Hermes real: nomes de configuração, `/health`, memória e custo real (sem chamadas pagas até agora).
+
+**P2**
+- A-04: `/avaliar` de outro usuário responde 502 em vez de 403 (não vaza dados).
+- `teste_dart/tool/verificar_*` exigem Linux; `verificar_backup.dart` usa a API do backup v1.
+- Migração do EBS para volume criptografado (procedimento documentado; janela do usuário).
+
+**P3**
+- `hash_canonico.dart` implementa SHA-256 à mão (coberto por teste dourado; trocar por `package:crypto`).
+- Lints de estilo antigos silenciados em `analysis_options.yaml`.
+- `teste-backup/app-celular/` não versionado, fora do escopo.
 
 ## Próximas tarefas
 
-Fase 2: fp-security define SEGURANCA.md (requisitos, contratos de autenticação, tokens,
-rotas, backups, Android, Hermes/MCP, Tailscale).
+1. S-01 e verificações na EC2 seguindo `servidor/deploy/INSTALACAO-EC2.md` (sem fechar o SSH antes de
+   validar a VPN).
+2. Instalar o APK e o app do relógio juntos; seguir `docs/GUIA-TAILSCALE-ANDROID.md`.
+3. Validar o Hermes real com `docs/GUIA-HERMES-MCP.md` (uma avaliação de teste com limite de gasto baixo).
+
+## Conclusão
+
+As sete fases foram concluídas no código e na documentação.
+
+**ENTREGA FINAL PRONTA PARA REVISÃO EXTERNA**
+
+Não está pronta para produção: há uma pendência P0 (S-01) e validações P1 que dependem da EC2,
+do aparelho Android, do relógio físico e do Hermes real.
 
 ### Decisões padrão do coordenador para SEGURANCA.md §6 (revisáveis pelo usuário)
 

@@ -6,8 +6,9 @@ locais com `git status --short`. O guia descreve uma versão identificada;
 se o código avançou, confira o diff e atualize as conclusões.
 
 - Relógio em uso: **app-relogio/** na raiz. Não implante a cópia de teste por engano.
-- Para o Personal IA no Flutter, a implementação documentada está em
-  **teste-backup/app-celular/**. As duas árvores Android não são intercambiáveis.
+- Android oficial (com Personal IA): **app-celular/** na raiz. `teste-backup/` não é base.
+- Servidor oficial (EC2): **servidor/**. Segurança: [SEGURANCA.md](SEGURANCA.md).
+  Estado e pendências: [PROGRESSO.md](PROGRESSO.md). Agentes: `.claude/agents/`.
 - Preserve treinos sem internet, IDs estáveis, confirmações por registro e
   migrações SQLite incrementais. Nunca apague o banco para corrigir uma migração.
 - O Hermes consulta o histórico e propõe ações. Alterar a ficha exige aceite do usuário.

@@ -1,22 +1,46 @@
-# Relatório de testes (Fase 5, 17/12/2026)
+# Relatório de testes (Fases 5–7, 17/12/2026)
 
 Legenda: **Real** = executado nesta máquina (Windows 11, Node 22, Flutter estável) contra código de verdade.
 **Simulado** = executado com um duplo (servidor falso, modelo falso, Keystore em memória). **Pendente** = não
 executado (precisa de Linux, EC2, aparelho, relógio, Hermes ou provedor reais). Nenhuma chamada paga foi feita.
 
-> Nota: o texto original do "item 11" do pedido do usuário não estava disponível para quem escreveu este
-> relatório. As linhas abaixo cobrem todas as suítes existentes, agrupadas por área; o coordenador deve
-> conferir se alguma linha do item 11 ficou sem correspondência.
+## Item 11 do pedido: correspondência
+
+| Validação pedida | Situação | Onde |
+|---|---|---|
+| Migrações de banco | **Real** (Flutter v1/v6→v7 em SQLite real; servidor v1→v2) | `banco_real_test.dart`, `fase3.test.js` |
+| Funcionamento offline | **Real** (treino, fila e conflitos sem rede) | `banco_real_test.dart` |
+| Backup e restauração | **Real** local; restauração do servidor na EC2 pendente | `banco_real_test.dart`, `backup_v2_test.dart` |
+| Sincronização interrompida | **Real** | `integracao_servidor_test.dart` |
+| Conflitos de fichas | **Real** | `integracao_servidor_test.dart`, `fase3.test.js` |
+| Reinstalação do servidor | **Real** (banco novo + reconciliação) | `integracao_servidor_test.dart` |
+| Chat com mais de 100 mensagens | **Real** (260 mensagens) | `integracao_servidor_test.dart` |
+| Avaliação semanal automática | **Real** com relógio simulado; Hermes real pendente | `fase3.test.js`, `app.test.js` |
+| Memória após reinicialização | **Real** (banco em arquivo reaberto) | `fase3.test.js` |
+| Acompanhamento das recomendações | **Real** | `fase3.test.js` |
+| Controle de custos | **Real** com modelo falso; custo real pendente | `app.test.js`, `fase5.test.js` |
+| Integração Flutter e servidor | **Real** (processos reais em loopback) | `integracao_servidor_test.dart` |
+| Compatibilidade com o relógio | **Real** em Node (app-side real × ponte real); runtime Zepp e relógio físico pendentes | `ponte_relogio_real_test.dart` |
+| API inacessível publicamente | **Real** local (bind só loopback, HOST externo aborta); EC2 (`ss`/nmap) pendente | `auditoria.test.js` |
+| Autenticação obrigatória | **Real** (todas as rotas da tabela) | `auditoria.test.js` |
+| Revogação de tokens | **Real** | `seguranca.test.js`, `integracao_servidor_test.dart` |
+| Certificados inválidos recusados | **Real** (autoassinado, hostname errado, CA desconhecida) | `tls_test.dart` |
+| Ausência de credenciais nos backups | **Real** (backup v2 decifrado) | `auditoria_test.dart` |
+| Backup com senha incorreta recusado | **Real** | `auditoria_test.dart`, `banco_real_test.dart` |
+| Isolamento do Hermes | **Só estático** (systemd/config); Hermes instalado pendente (**S-01, P0**) | `seguranca.test.js` |
+| Proteção do MCP | **Real** (somente leitura, entradas hostis, por execução) | `auditoria.test.js`, `fase5.test.js` |
+| Ausência de segredos no Git | **Real** (duas varreduras independentes do histórico da branch) | SEGURANCA.md §8 |
+| Recuperação após falhas | **Real** local (rollback, queda de envio, reinstalação); EC2 pendente | vários |
 
 ## Contagens (última execução completa)
 
 | Suíte | Comando | Resultado |
 |---|---|---|
-| Servidor | `cd servidor && npm test` | **110/110** (agente 14, app 55, fase3 24, seguranca 15, fase5 2) |
+| Servidor | `cd servidor && npm test` | **117/117** (agente 14, app 55, fase3 24, seguranca 15, fase5 2, auditoria 7); 6 execuções seguidas sem falha após a correção do 413 |
 | Servidor e2e | `node e2e/semanal_e2e.js` | ok (1 chamada ao modelo falso, 3400 tokens contados) |
 | Relógio | `cd app-relogio && npm test` | **54/54** |
 | Flutter análise | `flutter analyze` | sem problemas |
-| Flutter | `flutter test` | **100/100** (inclui 11 de integração com servidor Node real, 8 de SQLite real, 4 de ponte real) |
+| Flutter | `flutter test` | **107/107** (inclui 11 de integração com servidor Node real, 8 de SQLite real, 4 de ponte real, 5 de TLS, 2 de auditoria) |
 
 ## Por área
 
