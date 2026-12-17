@@ -10,7 +10,17 @@
 include: package:flutter_lints/flutter.yaml
 
 analyzer:
+  # Avisos de estilo que já existiam antes da Fase 3b (migração para material_ui etc.): P3, tratados à parte.
+  errors:
+    deprecated_member_use: ignore
+    library_private_types_in_public_api: ignore
+    use_null_aware_elements: ignore
+    unnecessary_underscores: ignore
+    curly_braces_in_flow_control_structures: ignore
+    prefer_iterable_wheretype: ignore
   exclude:
+    - teste_dart/**   # scripts de verificação autônomos (rodar_todos.sh), não fazem parte do app
+    - tool/**
     - build/**
     - android/**
     - ios/**
