@@ -9,7 +9,7 @@ Atualize este arquivo ao fim de cada etapa. Outra sessão deve conseguir continu
 | Fase | Responsável | Estado |
 |---|---|---|
 | 1 Análise, versionamento, plano | coordenador | concluída |
-| 2 Requisitos e contratos de segurança | fp-security | pendente |
+| 2 Requisitos e contratos de segurança | fp-security | concluída (SEGURANCA.md; aguarda revisão do coordenador) |
 | 3 Banco, sincronização, Flutter, Hermes | fp-developer | pendente |
 | 4 Componentes críticos de segurança | fp-security | pendente |
 | 5 Integração e testes funcionais | fp-developer | pendente |
@@ -71,9 +71,18 @@ Observação: `app-relogio/node_modules/` (107 arquivos) está versionado no Git
 
 ## Pendências (P0–P3)
 
-Preenchidas nas fases seguintes.
+Achados de segurança S-01..S-17 (P0–P3) em SEGURANCA.md §2. Decisões do usuário pendentes em SEGURANCA.md §6.
 
 ## Próximas tarefas
 
 Fase 2: fp-security define SEGURANCA.md (requisitos, contratos de autenticação, tokens,
 rotas, backups, Android, Hermes/MCP, Tailscale).
+
+### Decisões padrão do coordenador para SEGURANCA.md §6 (revisáveis pelo usuário)
+
+1. Backup do servidor: pull pela máquina administrativa via Tailscale (sem custo AWS adicional). S3 fica documentado como opção.
+2. Sessões internas do Hermes fora do backup (a memória oficial está no banco do FP).
+3. UDP 41641 fechado (DERP funciona; abrir é otimização opcional).
+4. Ponte Zepp: HMAC é o alvo; se `@noble/hashes` não rodar no app-side, token por instalação via pareamento, registrado como risco residual.
+5. Migração do EBS para volume criptografado: procedimento documentado; execução na janela do usuário.
+6. Ponte: celular e relógio atualizados juntos (documentado no guia).
