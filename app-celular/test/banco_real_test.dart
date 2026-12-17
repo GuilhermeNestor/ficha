@@ -129,6 +129,19 @@ void main() {
   });
 
   group('offline', () {
+    test('revisão igual não autoriza substituir a ficha sem decisão', () async {
+      await pastaNova();
+      final b = Banco.instancia;
+      await b.salvarFicha(_ficha('fa', 'LOCAL'));
+      final pacote = await b.exportarFichas();
+      final remoto = {...pacote, 'fichas': [_ficha('fa', 'REMOTA')]};
+      await expectLater(b.mesclarFichasDoRelogio(remoto), throwsA(isA<DivergenciaRelogio>()));
+      expect(await b.exportarFichas(), pacote);
+      await b.mesclarFichasDoRelogio(remoto, usarRelogio: false, revisaoEsperada: pacote['revisao'] as int);
+      final depois = await b.exportarFichas();
+      expect(depois['fichas'], pacote['fichas']);
+      expect(depois['revisao'], greaterThan(pacote['revisao'] as int));
+    });
     test('treino, ficha, ajustes e fila de envio funcionam sem servidor nenhum', () async {
       await pastaNova();
       final b = Banco.instancia;

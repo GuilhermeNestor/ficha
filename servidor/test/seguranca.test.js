@@ -360,3 +360,16 @@ test('deploy: loopback, sem Caddy/Funnel, 8081 para interno, segredos fora da li
   const varrer = (u) => readdirSync(u, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? varrer(new URL(`${e.name}/`, u)) : [new URL(e.name, u)]));
   for (const f of varrer(d)) assert.doesNotMatch(readFileSync(f, 'utf8'), /fp(app|mcp|agd)_[0-9a-f]{12}_[A-Za-z0-9_-]{43}|nvapi-[A-Za-z0-9]{10}|sk-or-v1-|age1[0-9a-z]{58}/, f.pathname);
 });
+
+
+test('MCP: chamadas atrasadas do mesmo usuário não viram evidência da próxima avaliação', () => {
+  const mcp = criarMcp({ consultas: consultasFalsas() });
+  const ex = mcp.iniciarExecucao({ execucao: 'av', usuario: 'ana', marcador: 'nova' });
+  for (const args of [{}, { fpExecucao: 'antiga' }]) {
+    assert.equal(mcp.tratar('ana', chamada('f', args)).corpo.result.isError, true);
+  }
+  assert.equal(ex.chamadas.length, 0);
+  assert.equal(mcp.tratar('ana', chamada('f', { fpExecucao: 'nova' })).corpo.result.isError, false);
+  assert.deepEqual(ex.chamadas[0].argumentos, {});
+  ex.fim();
+});

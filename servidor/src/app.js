@@ -198,7 +198,9 @@ export function criarApp({
   };
 
   handlers.historico_estado = (c) => {
-    responder(c.res, 200, historico.estadoPublico(c.usuario, { detalhe: c.url.searchParams.get('detalhe') === '1' }));
+    const inicio = Number(c.url.searchParams.get('inicio') ?? 0);
+    if (!Number.isSafeInteger(inicio) || inicio < 0) return responder(c.res, 422, { erro: 'inicio_invalido' });
+    responder(c.res, 200, historico.estadoPublico(c.usuario, { detalhe: c.url.searchParams.get('detalhe') === '1', inicio }));
   };
 
   handlers.historico_delete = (c) => {
@@ -216,7 +218,9 @@ export function criarApp({
     const u = c.usuario;
     let r;
     try {
+      const geracao = historico.geracaoPrivacidade(u);
       r = historico.atualizarConfig(u, corpo, padraoAgenda(), agora());
+      if (geracao !== historico.geracaoPrivacidade(u)) automatico.limparCaixa(u);
     } catch (e) {
       if (!(e instanceof Invalido)) throw e;
       responder(c.res, 422, { erro: 'config_invalida', detalhe: e.message });

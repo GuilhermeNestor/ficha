@@ -174,7 +174,7 @@ export function fatosDeSessoes(pedido) {
     carga(item.ultimaCargaKg);
     const pf = item.planejadoVsFeito;
     if (ehObjeto(pf)) {
-      carga(pf.cargaMaxUsadaKg); carga(pf.cargaPlanejadaKg);
+      carga(pf.cargaMaxUsadaKg);
       if (Array.isArray(pf.repsFeitas)) for (const r of pf.repsFeitas) rep(r);
     }
   };
@@ -250,7 +250,12 @@ function sugestao(s, ids, sessoes, exercicios, ctx) {
         || (Array.isArray(fonte) && fonte.length === 0);
       if (vazio) throw new Invalido(`evidência cita um dado que não foi enviado (${e.dado}).`);
       const t = texto(e.texto, 'texto da evidência', 300);
-      conferirNumeros(t, ctx);
+      if (ctx.semanal) {
+        const numeros = numerosDoPedido(fonte);
+        for (const n of t.match(/\d+(?:[.,]\d+)?/g) ?? []) {
+          if (!numeros.has(canonNumero(n))) throw new Invalido('Número ausente na fonte da evidência.');
+        }
+      }
       ev.push({ dado: e.dado, texto: t });
       continue;
     }
@@ -303,11 +308,9 @@ function sugestao(s, ids, sessoes, exercicios, ctx) {
       // A carga atual é a da ficha (é com ela que o app confere ao aplicar).
       const cargaFicha = planejado.cargaKg;
       if (typeof cargaFicha !== 'number' || Math.abs(cargaFicha - de) > 0.01) throw new Invalido('carga atual não bate com a ficha.');
-      // Limite: 25% sobre a maior carga que o histórico mostra (ou a da ficha). Sem referência não há base.
-      let referencia = de;
-      for (const f of ctx.fatos.get(exId)?.values() ?? []) if (f.cargaMax > referencia) referencia = f.cargaMax;
+      const referencia = de;
       if (referencia <= 0) throw new Invalido('sem carga de referência no histórico para sugerir uma carga.');
-      if (para > referencia * 1.25) throw new Invalido('aumento de carga acima do limite de segurança.');
+      if (para > referencia * 1.10 + 1e-9) throw new Invalido('aumento de carga acima do limite de segurança.');
       saida.alteracao = { cargaAtualKg: de, cargaSugeridaKg: para };
     } else {
       const campo = a.campo;

@@ -56,6 +56,7 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
   function receberHistorico(usuario, corpo) {
     const primeiro = !historico.temHistorico(usuario);
     const r = historico.receber(usuario, corpo, agora());
+    if (r.consentimentosRevogados?.some(k => k !== 'avaliacaoSemanal')) limparCaixa(usuario);
     if (primeiro) {
       // Primeiro envio: nada de análise surpresa agora; vale a partir da próxima agenda.
       const semana = chaveAgenda(agora(), usuario);
@@ -166,6 +167,7 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
     };
     base.salvar();
 
+    const geracao = historico.geracaoPrivacidade(usuario);
     const t0 = agora();
     try {
       const { resposta, tentativas, uso: gasto, consultas } = await hermes(pedido, {
@@ -173,6 +175,14 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
         usuario, ate,
       });
       if (gasto) uso.registrar(usuario, gasto.entrada, gasto.saida);
+      if (relatorios()[usuario] !== mapa || historico.geracaoPrivacidade(usuario) !== geracao ||
+          (!manual && !historico.revisaoAtiva(usuario))) {
+        if (relatorios()[usuario] === mapa) {
+          mapa[semana] = { id, estado: 'pulado', motivo: 'privacidade', tentativas: mapa[semana].tentativas };
+          base.salvar();
+        }
+        return { estado: 'pulado', chamouModelo: true };
+      }
       // O que o agente consultou fica junto do pedido: é a evidência verificável (o app confere de novo).
       if (consultas?.length) pedido = { ...pedido, consultas };
       const item = {
@@ -215,6 +225,7 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
   let rodando = false;
   /** Chamado a cada minuto: tenta a semana atual de todos (idempotente). */
   async function verificar() {
+    expirar();
     if (!config.agendaAtiva || rodando) return;
     rodando = true;
     try {
@@ -226,7 +237,22 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
     }
   }
 
+  function limparCaixa(usuario) {
+    delete caixa.dados.itens[usuario];
+    caixa.salvar();
+  }
+
+  function expirar() {
+    let mudou = false;
+    for (const [u, itens] of Object.entries(caixa.dados.itens)) {
+      const atuais = itens.filter(x => x.criadoEm >= agora() - 60 * DIA_MS);
+      if (atuais.length !== itens.length) { caixa.dados.itens[u] = atuais; mudou = true; }
+    }
+    if (mudou) caixa.salvar();
+  }
+
   function listarCaixa(usuario) {
+    expirar();
     return (caixa.dados.itens[usuario] ?? []).filter((x) => !x.lido).slice(-5);
   }
 
@@ -256,7 +282,7 @@ export function criarAutomatico({ config, hermes, uso, log, notificar, historico
   timer.unref();
 
   return {
-    receberHistorico, agendar, verificar, listarCaixa, marcarLidos, estado, apagarUsuario, agendaDe,
+    limparCaixa, receberHistorico, agendar, verificar, listarCaixa, marcarLidos, estado, apagarUsuario, agendaDe,
     chaveAgenda, proxima, parar: () => clearInterval(timer),
     usuariosComSnapshot: () => historico.usuarios(),
   };

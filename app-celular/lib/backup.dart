@@ -392,11 +392,15 @@ class Backup {
   Future<List<int>> _semCredenciais(File arquivo) async {
     final db = await openDatabase(arquivo.path, singleInstance: false);
     try {
-      try {
+      final ajustes = await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='ia_ajustes'");
+      if (ajustes.isNotEmpty) {
         await db.execute('PRAGMA secure_delete = ON');
         await db.execute(sqlRemoverCredenciais);
-      } on DatabaseException {
-        // Banco antigo sem ia_ajustes: nada a remover.
+        // Não reativar permissões nem restaurar envios de chat de uma cópia antiga.
+        await db.execute("DELETE FROM ia_ajustes WHERE chave IN ('ia_consent_historico', "
+            "'ia_compartilhar_medidas','ia_consent_restricoes','ia_auto','ia_config_pendente', "
+            "'ia_revogacao_confirmada') OR chave LIKE 'chat_envio_%'");
       }
       await db.execute('VACUUM');
     } finally {
@@ -418,16 +422,12 @@ class Backup {
     if (await copia.exists()) await copia.delete();
 
     // Cópia consistente mesmo com o app gravando (SQLite 3.27+).
-    // Em aparelhos antigos, consolida o WAL e copia o arquivo.
     List<int> bytesBanco;
     try {
       try {
         await db.execute('VACUUM INTO ?', [copia.path]);
       } catch (_) {
-        try {
-          await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
-        } catch (_) {}
-        await File(await banco.caminhoBanco()).copy(copia.path);
+        throw const BackupInvalido('Não foi possível criar uma cópia consistente. Confira o espaço disponível e a versão do SQLite.');
       }
       bytesBanco = await _semCredenciais(copia);
     } finally {
@@ -548,28 +548,42 @@ class Backup {
 
     final banco = Banco.instancia;
     final destino = await banco.caminhoBanco();
-    await trocarComRollback(
-      destino: destino,
-      novos: bancoLimpo,
-      fechar: banco.fecharParaRestaurar,
-      reabrir: () async {
-        // Reabre já, para rodar migrações e falhar aqui (não na próxima tela).
-        final db = await banco.database;
-        await db.rawQuery('SELECT COUNT(*) FROM fichas');
-        final falha = falhaAposTroca;
-        if (falha != null) await falha();
-      },
-    );
-
-    // Fotos só depois do banco aceito; nunca sobrescreve as existentes.
+    // Grave antes de trocar o banco. Uma colisão com conteúdo diferente cancela a operação.
     final pasta = await banco.pastaFotos();
+    final novas = <File>[];
     var fotos = 0;
-    for (final e in fotosValidas) {
-      final f = File(join(pasta.path, e.nome.substring('fotos/'.length)));
-      if (!await f.exists()) {
+    try {
+      for (final e in fotosValidas) {
+        final f = File(join(pasta.path, e.nome.substring('fotos/'.length)));
+        if (await f.exists()) {
+          final atual = await f.readAsBytes();
+          if (atual.length != e.bytes.length) throw const BackupInvalido('Foto em conflito.');
+          for (var i = 0; i < atual.length; i++) {
+            if (atual[i] != e.bytes[i]) throw const BackupInvalido('Foto em conflito.');
+          }
+          continue;
+        }
+        await f.create(exclusive: true);
+        novas.add(f);
         await f.writeAsBytes(e.bytes, flush: true);
         fotos++;
       }
+      await trocarComRollback(
+        destino: destino,
+        novos: bancoLimpo,
+        fechar: banco.fecharParaRestaurar,
+        reabrir: () async {
+          final db = await banco.database;
+          await db.rawQuery('SELECT COUNT(*) FROM fichas');
+          final falha = falhaAposTroca;
+          if (falha != null) await falha();
+        },
+      );
+    } catch (_) {
+      for (final f in novas) {
+        if (await f.exists()) await f.delete();
+      }
+      rethrow;
     }
     return {
       ...manifesto,

@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'banco.dart' show Banco;
+import 'hash_canonico.dart' show sha256Hex;
 
 import 'package:flutter/material.dart';
 
@@ -189,7 +193,19 @@ class _TelaChatPersonalState extends State<TelaChatPersonal> {
       if (primeira || _mensagens.isEmpty) {
         p = await _chat.recentes();
       } else {
-        p = await _chat.novas(_mensagens.last['seq'] as int);
+        var cursor = _mensagens.last['seq'] as int;
+        final recebidas = <Map<String, dynamic>>[];
+        var lote = await _chat.novas(cursor);
+        while (true) {
+          recebidas.addAll(lote.mensagens);
+          if (!lote.maisNovas) break;
+          final proximo = lote.proximoApos;
+          if (proximo == null || proximo <= cursor) throw ErroRede('Página de chat inválida.');
+          cursor = proximo;
+          lote = await _chat.novas(cursor);
+          if (!mounted) return;
+        }
+        p = PaginaChat(mensagens: recebidas, maisAntigas: _maisAntigas, maisNovas: false, agente: lote.agente);
       }
       if (!mounted) return;
       setState(() {
@@ -228,7 +244,14 @@ class _TelaChatPersonalState extends State<TelaChatPersonal> {
       // Garante que o servidor já viu os treinos mais recentes antes de responder.
       await ServicoAutomatico.sincronizar(forcar: true);
       final ate = await ServicoAutomatico.dadosDesatualizadosAte();
-      await _chat.enviar(_novoId(), t);
+      final banco = Banco.instancia;
+      final servidor = await banco.ajuste('ia_url');
+      final chave = 'chat_envio_${sha256Hex(utf8.encode(jsonEncode([servidor, t])))}';
+      final id = await banco.ajuste(chave) ?? _novoId();
+      await banco.definirAjuste(chave, id);
+      await _chat.enviar(id, t);
+      await banco.definirAjuste(chave, null);
+      if (!mounted) return;
       _texto.clear();
       await _atualizar();
       if (_rolagem.hasClients) {

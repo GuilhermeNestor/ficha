@@ -64,6 +64,16 @@ class ErroPonte implements Exception {
 typedef ExecutorPonte = Future<Json> Function(String metodo, Json params);
 
 class Ponte extends ChangeNotifier {
+  DivergenciaRelogio? divergencia;
+
+  Future<void> resolverFichas(DivergenciaRelogio alvo, bool usarRelogio) async {
+    if (alvo != divergencia) throw const ErroPonte('Sincronize novamente.');
+    await Banco.instancia.mesclarFichasDoRelogio(alvo.pacote,
+        usarRelogio: usarRelogio, revisaoEsperada: alvo.revisaoLocal);
+    divergencia = null;
+    _informar('Escolha salva. Sincronize novamente no relógio.');
+  }
+
   Ponte._();
   static final instancia = Ponte._();
 
@@ -186,6 +196,7 @@ class Ponte extends ChangeNotifier {
   Future<void> desparear() async {
     await Credenciais.definirTokenPonte(null);
     _token = null;
+    divergencia = null;
     _informar('Relógio desconectado deste celular.');
   }
 
@@ -389,9 +400,15 @@ class Ponte extends ChangeNotifier {
         // celular perdeu as dele (reinstalação, banco restaurado antigo).
         final doRelogio = params['pacote'];
         if (doRelogio is Map) {
-          final n = await Banco.instancia.mesclarFichasDoRelogio(
-            Json.from(doRelogio),
-          );
+          if (doRelogio['revisao'] != revisao) throw const ErroPonte('Revisões incompatíveis.');
+          final int n;
+          try {
+            n = await Banco.instancia.mesclarFichasDoRelogio(Json.from(doRelogio));
+            divergencia = null;
+          } on DivergenciaRelogio catch (e) {
+            divergencia = e;
+            throw const ErroPonte('Fichas diferentes. Escolha no celular e sincronize novamente.');
+          }
           if (n > 0) _informar('$n ficha(s) recuperada(s) do relógio.');
         }
         final pacote = await Banco.instancia.exportarFichas();

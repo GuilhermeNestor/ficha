@@ -469,9 +469,9 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
   final _token = TextEditingController();
 
   bool _http = false;
-  bool _auto = true;
-  bool _medidas = true;
-  bool _historico = true; // consentimento: enviar o histórico de treino
+  bool _auto = false;
+  bool _medidas = false;
+  bool _historico = false; // consentimento: enviar o histórico de treino
   bool _restricoes = false; // consentimento: enviar restrições informadas
   bool _tokenGuardado = false;
   String? _origemSalva;
@@ -507,9 +507,9 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
       final cred = await Credenciais.servidor();
       final prov = await b.ajuste('ia_provedor');
       final semanas = await b.semanasLembreteRevisao();
-      final auto = (await b.ajuste('ia_auto')) != '0';
-      final medidas = (await b.ajuste('ia_compartilhar_medidas')) != '0';
-      final historico = (await b.ajuste('ia_consent_historico')) != '0';
+      final auto = (await b.ajuste('ia_auto')) == '1';
+      final medidas = (await b.ajuste('ia_compartilhar_medidas')) == '1';
+      final historico = (await b.ajuste('ia_consent_historico')) == '1';
       final restricoes = (await b.ajuste('ia_consent_restricoes')) == '1';
       final conflitos = await b.conflitosAbertos();
       final ausentes = await b.fichasAusentes();
@@ -595,21 +595,22 @@ class _TelaAjustesIAState extends State<TelaAjustesIA> {
       await b.definirAjuste('ia_url', _url.text.trim());
       await b.definirAjuste('ia_lembrete_semanas', '$_semanas');
       // Consentimentos independentes. Revogar faz o servidor apagar só aquele tipo.
+      final primeiraEscolha = await b.ajuste('ia_consent_historico') == null;
       final antes = [
-        (await b.ajuste('ia_consent_historico')) != '0',
-        (await b.ajuste('ia_compartilhar_medidas')) != '0',
+        (await b.ajuste('ia_consent_historico')) == '1',
+        (await b.ajuste('ia_compartilhar_medidas')) == '1',
         (await b.ajuste('ia_consent_restricoes')) == '1',
-        (await b.ajuste('ia_auto')) != '0',
+        (await b.ajuste('ia_auto')) == '1',
       ];
       await b.definirAjuste('ia_consent_historico', _historico ? '1' : '0');
       await b.definirAjuste('ia_compartilhar_medidas', _medidas ? '1' : '0');
       await b.definirAjuste('ia_consent_restricoes', _restricoes ? '1' : '0');
       await b.definirAjuste('ia_auto', _auto ? '1' : '0');
-      final mudou = antes[0] != _historico || antes[1] != _medidas || antes[2] != _restricoes || antes[3] != _auto;
+      final mudou = primeiraEscolha || antes[0] != _historico || antes[1] != _medidas || antes[2] != _restricoes || antes[3] != _auto;
       if (antes[1] != _medidas) await ServicoAutomatico.marcarPendente();
       if (mudou) await ServicoAutomatico.marcarConfigPendente();
-      if (_http) ServicoAutomatico.sincronizarConfig(forcar: mudou);
-      if (_http && _auto) ServicoAutomatico.sincronizar(forcar: true);
+      if (_http) await ServicoAutomatico.sincronizarConfig(forcar: mudou);
+      if (_http && _historico) await ServicoAutomatico.sincronizar(forcar: true);
       if (!mounted) return;
       _aviso(context, 'Ajustes salvos.');
       Navigator.pop(context);

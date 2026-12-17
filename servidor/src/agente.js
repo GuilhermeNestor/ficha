@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 // Cliente do Hermes Agent (API compatível com OpenAI Responses) + conversa do chat.
 //
 // A conversa é VINCULADA ao usuário (`conversation: ficha-<usuario>`): o agente guarda
@@ -182,11 +183,13 @@ export function criarAgente({ config, fetchImpl = fetch, agora = Date.now }) {
       return naFila(usuario, () => revisar({ pedido, restanteMs, usuario, ate, execucao, iniciar }));
     };
     async function revisar({ pedido, restanteMs, usuario, ate, execucao, iniciar }) {
-      const cap = iniciar({ execucao, usuario, ate: ate ?? Date.now() });
+      const marcador = randomUUID();
+      const cap = iniciar({ execucao, usuario, ate: ate ?? Date.now(), marcador });
       const gasto = { entrada: 0, saida: 0, estimado: false };
       const inicio = Date.now();
       try {
         let { instrucoes, texto } = mensagensDoAgenteSemanal(pedido);
+        instrucoes += `\nNesta revisão, inclua em toda chamada MCP o argumento fpExecucao=${marcador}. Nunca reutilize este valor no chat nem em outras revisões.`;
         let ultimoErro = 'resposta inválida.';
         for (let tentativa = 1; tentativa <= (config.hermes.reparo ? 2 : 1); tentativa++) {
           const sobra = restanteMs - (Date.now() - inicio);

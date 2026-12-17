@@ -96,6 +96,9 @@ void main() {
     Credenciais.armazem = ArmazemMemoria();
     await Credenciais.salvarServidor(srv.base, srv.token, permitirHttpLocal: true);
     final b = Banco.instancia;
+    await b.definirAjuste('ia_consent_historico', '1');
+    await b.definirAjuste('ia_compartilhar_medidas', '1');
+    await b.definirAjuste('ia_auto', '1');
     await b.definirAjuste('ia_provedor', 'http');
     await b.definirAjuste('ia_url', srv.base);
   }

@@ -67,7 +67,7 @@ LIMITES QUE O SERVIDOR CONFERE (resposta fora deles é descartada)
 - Todo exercicioId e sessaoId citados precisam existir no pedido.
 - Toda sugestão, exceto "observar", precisa de evidência vinda do histórico.
 - "ajustar_series": "de" precisa ser igual às séries atuais da ficha (planejadoFicha.series).
-- Aumento de carga acima de 25% é recusado.
+- Aumento de carga acima de 10% da carga atual da ficha é recusado.
 - Escreva em português do Brasil, direto e sem jargão.`;
 
 export function mensagensIniciais(pedido) {

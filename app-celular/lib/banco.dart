@@ -11,6 +11,13 @@ import 'sincronia.dart' show hashesDosRegistros;
 
 typedef Json = Map<String, dynamic>;
 
+class DivergenciaRelogio implements Exception {
+  const DivergenciaRelogio(this.pacote, this.revisaoLocal, this.nomes);
+  final Json pacote;
+  final int revisaoLocal;
+  final List<String> nomes;
+}
+
 String novoId(String prefixo) {
   final random = Random.secure();
 
@@ -410,7 +417,7 @@ class Banco implements AjustesSql {
       }
     }
 
-    final compartilhar = (await ajuste('ia_compartilhar_medidas')) != '0';
+    final compartilhar = (await ajuste('ia_compartilhar_medidas')) == '1';
     final perfil = await obterPerfil();
     final planos = <Json>[];
     for (final f in await listarFichas()) {
@@ -474,7 +481,7 @@ class Banco implements AjustesSql {
 
   /// Hash canônico (igual ao do servidor) de cada registro local, por tipo.
   Future<Map<String, Map<String, String>>> hashesLocais() async {
-    final medidas = (await ajuste('ia_compartilhar_medidas')) != '0'
+    final medidas = (await ajuste('ia_compartilhar_medidas')) == '1'
         ? [for (final m in await listarMedidas()) Json.from(m)]
         : <Json>[];
     final versoes = <Json>[];
@@ -511,7 +518,7 @@ class Banco implements AjustesSql {
             await db.rawQuery("SELECT COUNT(*) FROM sync_ia WHERE chave LIKE ?", ['$prefixo:%'])) ??
         0;
     final restoEnviado = (await db.query('sync_ia', where: "chave = 'resto'")).isNotEmpty;
-    final medidas = restoEnviado && (await ajuste('ia_compartilhar_medidas')) != '0' ? (await listarMedidas()).length : 0;
+    final medidas = restoEnviado && (await ajuste('ia_compartilhar_medidas')) == '1' ? (await listarMedidas()).length : 0;
     return {'sessoes': await n('sessao'), 'versoes': await n('versao'), 'sugestoes': await n('sugestao'), 'medidas': medidas};
   }
 
@@ -527,13 +534,15 @@ class Banco implements AjustesSql {
       for (final c in conflitos) {
         final id = '${c['id']}';
         final ex = await tx.query('conflitos_ia', where: 'id = ?', whereArgs: [id]);
-        if (ex.isNotEmpty && ex.first['resolvido_em'] != null) continue;
+        final mesmoPar = ex.isNotEmpty && ex.first['hash_servidor'] == c['hashServidor'] &&
+            ex.first['hash_enviado'] == c['hashEnviado'];
+        if (mesmoPar && ex.first['resolvido_em'] != null) continue;
         await tx.insert(
           'conflitos_ia',
           {
             'id': id, 'tipo': '${c['tipo']}', 'hash_servidor': '${c['hashServidor']}', 'hash_enviado': '${c['hashEnviado']}',
             'detectado_em': c['detectadoEm'] is int ? c['detectadoEm'] : relogio(),
-            'decisao': ex.isEmpty ? null : ex.first['decisao'], 'resolvido_em': null,
+            'decisao': mesmoPar ? ex.first['decisao'] : null, 'resolvido_em': null,
           },
           conflictAlgorithm: ConflictAlgorithm.replace,
         );
@@ -2266,17 +2275,8 @@ class Banco implements AjustesSql {
     });
   }
 
-  /// Recupera no celular as fichas que estão no relógio.
-  ///
-  /// Toda edição no celular sobe a revisão. Então, se o relógio está à frente
-  /// (ou na mesma revisão com conteúdo diferente), o celular perdeu dados
-  /// (reinstalação, banco novo) e o conteúdo do relógio é o mais recente:
-  /// fichas do relógio entram ou substituem as de mesmo ID; fichas que só
-  /// existem no celular continuam. A revisão final fica acima das duas, para
-  /// o relógio aceitar o pacote mesclado. Tudo numa transação.
-  ///
-  /// Devolve quantas fichas foram gravadas (0 = nada a recuperar).
-  Future<int> mesclarFichasDoRelogio(Json pacote) async {
+  /// Em divergência, conserva as duas cópias até decisão explícita no celular.
+  Future<int> mesclarFichasDoRelogio(Json pacote, {bool? usarRelogio, int? revisaoEsperada}) async {
     final revRelogio = pacote['revisao'];
     final lista = pacote['fichas'];
     if (pacote['versao'] != 1 ||
@@ -2302,6 +2302,9 @@ class Banco implements AjustesSql {
         whereArgs: ['revisao_fichas'],
       );
       final revCelular = linha.single['valor'] as int;
+      if (revisaoEsperada != null && revisaoEsperada != revCelular) {
+        throw Exception('A ficha mudou. Sincronize novamente.');
+      }
       final atuais = <String, Json>{
         for (final l in await tx.query('fichas', columns: ['id', 'conteudo']))
           l['id'] as String:
@@ -2317,31 +2320,38 @@ class Banco implements AjustesSql {
           (atuais.isEmpty && doRelogio.isNotEmpty);
       if (!relogioAFrente) return 0;
 
-      for (final f in diferentes) {
-        final antiga = atuais[f['id']];
-        if (antiga == null) {
-          await _gravarFichaTx(tx, f);
-          continue;
+      if (atuais.isNotEmpty && diferentes.isNotEmpty && usarRelogio == null) {
+        throw DivergenciaRelogio(pacote, revCelular, [
+          for (final f in diferentes) '${f['nome']} (${(f['exercicios'] as List).length} exercícios)',
+        ]);
+      }
+      if (usarRelogio != false) {
+        for (final f in diferentes) {
+          final antiga = atuais[f['id']];
+          if (antiga == null) {
+            await _gravarFichaTx(tx, f);
+            continue;
+          }
+          // Mantém campos que só o celular guarda (ex.: dados da IA).
+          final exAntigos = <dynamic, Map>{
+            for (final e in (antiga['exercicios'] as List? ?? const []))
+              if (e is Map) e['id']: e,
+          };
+          await _gravarFichaTx(tx, {
+            ...antiga,
+            'nome': f['nome'],
+            'exercicios': [
+              for (final e in f['exercicios'] as List)
+                {...?exAntigos[(e as Map)['id']], ...e},
+            ],
+          });
         }
-        // Mantém campos que só o celular guarda (ex.: dados da IA).
-        final exAntigos = <dynamic, Map>{
-          for (final e in (antiga['exercicios'] as List? ?? const []))
-            if (e is Map) e['id']: e,
-        };
-        await _gravarFichaTx(tx, {
-          ...antiga,
-          'nome': f['nome'],
-          'exercicios': [
-            for (final e in f['exercicios'] as List)
-              {...?exAntigos[(e as Map)['id']], ...e},
-          ],
-        });
       }
       await tx.rawUpdate(
         'UPDATE configuracao SET valor = MAX(valor, ?) WHERE chave = ?',
         [revRelogio + 1, 'revisao_fichas'],
       );
-      return diferentes.length;
+      return usarRelogio == false ? 0 : diferentes.length;
     });
   }
 

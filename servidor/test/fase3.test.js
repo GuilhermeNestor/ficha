@@ -392,6 +392,9 @@ test('conflito: mesma revisão da ficha com conteúdo diferente é detectada, de
   assert.ok(r2.corpo.confirmados.versoes.includes(chave));
   assert.equal(guardada(), original.ficha.exercicios[0].carga);
   assert.equal(s.app.historico.conflitosAbertos('teste').length, 0);
+  const repetida = await json(s.req('PUT', '/historico', { versao: 1, fichasVersoes: [alterada] }));
+  assert.deepEqual(repetida.corpo.conflitos, []);
+  assert.ok(repetida.corpo.confirmados.versoes.includes(chave));
   // decisão "usar o enviado" troca o conteúdo
   const r3 = await json(s.req('PUT', '/historico', { versao: 1, sessoes: [], fichasVersoes: [alterada], resolverConflitos: { [chave]: 'usar_enviado' } }));
   assert.equal(r3.corpo.situacao.versoes.atualizados, 1);
@@ -604,20 +607,20 @@ test('consentimentos independentes: revogar apaga e deixa de usar só aquele tip
   const rest = await json(s.req('PUT', '/historico', { versao: 1, sessoes: [], restricoes: ['joelho'] }));
   assert.ok(rest.corpo.rejeitados.planos.some((x) => x.motivo === 'sem_consentimento_restricoes'));
   assert.equal((await s.mcp('consultar_restricoes')).dados.status, 'nao_autorizado');
-  await s.req('PUT', '/automatico/config', { consentimentos: { restricoes: true } });
+  await s.req('PUT', '/automatico/config', { baseRevisao: 1, consentimentos: { restricoes: true } });
   await s.req('PUT', '/historico', { versao: 1, sessoes: [], restricoes: ['joelho'] });
   assert.deepEqual((await s.mcp('consultar_restricoes')).dados.restricoes, ['joelho']);
-  await s.req('PUT', '/automatico/config', { consentimentos: { restricoes: false } });
+  await s.req('PUT', '/automatico/config', { baseRevisao: 2, consentimentos: { restricoes: false } });
   assert.equal((await s.mcp('consultar_restricoes')).dados.status, 'nao_autorizado');
   // avaliação semanal: desliga a revisão sem apagar histórico
-  await s.req('PUT', '/automatico/config', { consentimentos: { avaliacaoSemanal: false } });
+  await s.req('PUT', '/automatico/config', { baseRevisao: 3, consentimentos: { avaliacaoSemanal: false } });
   e = await estado();
   assert.equal(e.revisaoAtiva, false); assert.equal(e.sessoes, perfil.sessoes.length);
   const auto = await s.app.automatico.agendar('teste', { semana: '2026-12-20' });
   assert.equal(auto.motivo, 'revisao_desligada', JSON.stringify(auto));
   // histórico: apaga treino, fichas, recomendações, resumos e memória; novas sessões são rejeitadas
   assert.ok(s.app.historico.memoria.fatos('teste').length > 0);
-  await s.req('PUT', '/automatico/config', { consentimentos: { historico: false } });
+  await s.req('PUT', '/automatico/config', { baseRevisao: 4, consentimentos: { historico: false } });
   e = await estado();
   assert.equal(e.sessoes, 0); assert.equal(e.versoes, 0); assert.equal(e.sugestoes, 0);
   assert.equal(s.app.historico.memoria.fatos('teste').length, 0);
@@ -862,4 +865,26 @@ test('validar impõe: no máximo 3 ações, evidência que existe nos dados, nen
     const b = base(); b.sugestoes[0][k] = true;
     assert.throws(() => validarResposta(b, pedido), (e) => e instanceof Invalido && /só sugerir/.test(e.message), `sugestão.${k}`);
   }
+});
+
+
+test('coleção inválida não apaga medidas nem planos; reenvio antigo não reativa consentimento', () => {
+  const h = abrirHistorico();
+  try {
+    for (const l of perfil.lotes) h.receber('teste', l);
+    const lote = structuredClone(perfil.lotes.find(l => l.medidas));
+    const antes = h.estadoPublico('teste', { detalhe: true });
+    lote.medidas[0].data = 'invalida';
+    lote.planos = [];
+    const r = h.receber('teste', lote);
+    assert.equal(r.rejeitados.medidas.length, 1);
+    assert.equal(r.confirmados.resto, false);
+    assert.deepEqual(h.estadoPublico('teste', { detalhe: true }).ids.medidas, antes.ids.medidas);
+    const rev = h.configEfetiva('teste').revisao;
+    h.atualizarConfig('teste', { baseRevisao: rev, consentimentos: { medidas: false } });
+    h.receber('teste', { versao: 1, consentimentos: { medidas: true } });
+    assert.equal(h.consentimentos('teste').medidas, false);
+    assert.equal(h.atualizarConfig('teste', { consentimentos: { medidas: true } }).conflito, true);
+    assert.equal(h.estadoPublico('teste').medidas, 0);
+  } finally { h.fechar(); }
 });

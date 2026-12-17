@@ -39,7 +39,7 @@ class ServicoAutomatico {
   /// Revisão semanal automática ligada (escolha explícita do usuário).
   static Future<bool> ativo() async {
     if (!await conectado()) return false;
-    return (await Banco.instancia.ajuste('ia_auto')) != '0';
+    return (await Banco.instancia.ajuste('ia_auto')) == '1';
   }
 
   /// Até que dia o servidor tem os treinos, ou null se tudo foi enviado.
@@ -219,7 +219,12 @@ class ServicoAutomatico {
   /// Pede ao servidor uma análise agora (teste). O resultado chega pela caixa.
   static Future<void> analisarAgora() async {
     if (!await conectado()) throw ErroIA('Configure o Hermes (URL do servidor) primeiro.');
-    await sincronizar(forcar: true);
+    if (await Banco.instancia.ajuste('ia_consent_historico') != '1') {
+      throw ErroIA('Autorize o histórico e salve os ajustes antes de analisar.');
+    }
+    if (!await sincronizarConfig() || !await sincronizarOuLancar()) {
+      throw ErroIA('Conclua a sincronização antes de analisar.');
+    }
     await chamar('POST', '/automatico/rodar-agora', null); // rota sem corpo (o servidor recusa corpo)
   }
 
@@ -243,7 +248,9 @@ class ServicoAutomatico {
         await b.definirAjuste('ia_config_revisao', null);
       }
       final ok = await _motor.sincronizarConfig(forcarEnvio: forcar);
-      if (ok) await b.definirAjuste('ia_revisao_servidor', url);
+      if (ok || await b.ajuste('ia_config_revisao') != null) {
+        await b.definirAjuste('ia_revisao_servidor', url);
+      }
       return ok;
     } catch (_) {
       return false;

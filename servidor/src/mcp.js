@@ -21,10 +21,10 @@ export function criarMcp({ consultas, agora = Date.now, log = () => {} }) {
   const execucoes = new Map(); // execucao -> { usuario, ate, chamadas, bytes, total }
   const ativa = new Map(); // usuario -> execucao
 
-  function iniciarExecucao({ execucao, usuario, ate }) {
+  function iniciarExecucao({ execucao, usuario, ate, marcador = null }) {
     if (typeof execucao !== 'string' || !execucao) throw new Error('execucao obrigatória.');
     if (typeof usuario !== 'string' || !usuario) throw new Error('usuario obrigatório.');
-    const c = { usuario, ate: ate ?? agora(), chamadas: [], bytes: 0, total: 0 };
+    const c = { marcador, usuario, ate: ate ?? agora(), chamadas: [], bytes: 0, total: 0 };
     execucoes.set(execucao, c);
     ativa.set(usuario, execucao);
     return {
@@ -45,6 +45,13 @@ export function criarMcp({ consultas, agora = Date.now, log = () => {} }) {
   function chamarFerramenta(usuario, nome, args) {
     const idExec = ativa.get(usuario);
     const c = idExec ? execucoes.get(idExec) : null;
+    if (args && typeof args === 'object' && Object.hasOwn(args, 'fpExecucao')) {
+      if (!c?.marcador || args.fpExecucao !== c.marcador) throw new consultas.ErroFerramenta('Execução expirada.');
+      args = { ...args };
+      delete args.fpExecucao;
+    } else if (c?.marcador) {
+      throw new consultas.ErroFerramenta('Informe fpExecucao desta revisão.');
+    }
     if (c && c.usuario !== usuario) throw new Error('execução de outro usuário'); // não deve acontecer
     if (c) {
       c.total++;
@@ -82,7 +89,11 @@ export function criarMcp({ consultas, agora = Date.now, log = () => {} }) {
         });
       }
       case 'ping': return ok({});
-      case 'tools/list': return ok({ tools: consultas.FERRAMENTAS });
+      case 'tools/list': return ok({ tools: consultas.FERRAMENTAS.map(t => ({
+        ...t, inputSchema: { ...t.inputSchema, properties: {
+          ...t.inputSchema?.properties, fpExecucao: { type: 'string', maxLength: 36, description: 'Somente na revisão semanal: marcador da execução atual.' },
+        } },
+      })) });
       case 'tools/call': {
         const t0 = agora();
         const nome = m.params?.name;

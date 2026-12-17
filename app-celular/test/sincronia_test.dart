@@ -226,12 +226,20 @@ void main() {
 
   setUp(() {
     repo = RepoFalso();
+    repo.aj.addAll({'ia_consent_historico':'1', 'ia_compartilhar_medidas':'1', 'ia_auto':'1'});
     srv = ServidorFalso();
     agora = DateTime(2026, 12, 1, 12);
     sync = Sincronizador(api: srv, repo: repo, agora: () => agora);
   });
 
   group('histórico', () {
+    test('instalação sem decisão não envia nem apaga o histórico remoto', () async {
+      repo.aj.clear();
+      await expectLater(sync.sincronizarHistorico(), throwsA(isA<ErroRede>()));
+      expect(srv.puts, 0);
+      expect(srv.configRevisao, 0);
+    });
+
     test('envio completo: confirma tudo e fecha o pendente', () async {
       repo.sessoes.addAll([repo.sessao('a'), repo.sessao('b', inicio: 2000)]);
       repo.aj['ia_auto_pendente'] = '1';
@@ -243,7 +251,7 @@ void main() {
       expect(repo.aj['ia_auto_ultimo_envio'], '${agora.millisecondsSinceEpoch}');
       final c = srv.corpos.last;
       expect(c['declarado'], {'sessoes': 2, 'ultimoTreinoMs': 2000});
-      expect(c['consentimentos'], {'historico': true, 'medidas': true, 'restricoes': false, 'avaliacaoSemanal': true});
+      expect(c.containsKey('consentimentos'), isFalse);
     });
 
     test('confirmação parcial: só o confirmado é marcado, o resto fica pendente e vai depois', () async {
@@ -379,9 +387,9 @@ void main() {
       expect(repo.aj['ia_config_revisao'], '5');
       expect(repo.aj['ia_auto'], '0');
       expect(repo.aj['ia_compartilhar_medidas'], '0');
-      expect(repo.aj['ia_consent_restricoes'], '1');
+      expect(repo.aj['ia_consent_restricoes'], '0');
       expect(repo.aj['ia_config_conflito'], '1');
-      expect(repo.aj['ia_config_pendente'], '0');
+      expect(repo.aj['ia_config_pendente'], '1');
     });
   });
 

@@ -27,7 +27,8 @@ copiar_sqlite() {
     db.prepare("VACUUM INTO ?").run(process.argv[2]); db.close();' "$1" "$2"
 }
 for db in historico.sqlite tokens.sqlite; do
-  [ -f "$DADOS/$db" ] && copiar_sqlite "$DADOS/$db" "$TMP/fp/dados/$db"
+  [ -s "$DADOS/$db" ] || { echo "Banco obrigatório ausente: $db"; exit 1; }
+  copiar_sqlite "$DADOS/$db" "$TMP/fp/dados/$db"
 done
 find "$DADOS" -maxdepth 1 -name '*.json' -exec cp -p {} "$TMP/fp/dados/" \;
 cp -p /etc/fp/*.conf "$TMP/fp/etc/" 2>/dev/null || true

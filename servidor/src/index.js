@@ -37,6 +37,9 @@ if (config.agente.url && !config.agente.usuario) {
   }
   config.agente.usuario = [...donos][0];
 }
+if ((config.modo === 'agente' || config.agente.url) && process.env.FP_HERMES_ISOLAMENTO_VALIDADO !== '1') {
+  throw new Error('Hermes bloqueado: valide S-01 antes de habilitar FP_HERMES_ISOLAMENTO_VALIDADO.');
+}
 const autenticar = criarAutenticador({ config, store: tokens, legado: config.tokensLegado, limitar: true, log });
 const servidor = criarApp({ config, hermes, log, autenticar });
 

@@ -1222,7 +1222,7 @@ Map<String, Map<String, _Fato>> _fatosDeSessoes(_J pedido) {
     final pf = item['planejadoVsFeito'];
     if (pf is Map) {
       carga(pf['cargaMaxUsadaKg']);
-      carga(pf['cargaPlanejadaKg']);
+
       if (pf['repsFeitas'] is List) {
         for (final r in pf['repsFeitas'] as List) {
           rep(r);
@@ -1541,7 +1541,14 @@ class ValidacaoIA {
           throw RespostaInvalida('evidência cita um dado que não foi enviado ($dado).');
         }
         final t = _texto(e['texto'], 'texto da evidência', 300);
-        _conferirNumeros(t, ctx);
+        if (ctx.semanal) {
+          final numeros = _numerosDoPedido({'fonte': fonte});
+          for (final m in RegExp(r'\d+(?:[.,]\d+)?').allMatches(t)) {
+            if (!numeros.contains(_canonNumero(m.group(0)!))) {
+              throw RespostaInvalida('Número ausente na fonte da evidência.');
+            }
+          }
+        }
         ev.add({'dado': dado, 'texto': t});
         continue;
       }
@@ -1610,17 +1617,12 @@ class ValidacaoIA {
           if (cargaFicha is! num || (cargaFicha - de).abs() > 0.01) {
             throw RespostaInvalida('carga atual não bate com a ficha.');
           }
-          // Limite: 25% sobre a maior carga que o histórico mostra (ou a da
-          // ficha). Sem carga de referência não há base para sugerir número.
-          var referencia = de.toDouble();
-          for (final f in (ctx.fatos[exId]?.values ?? const <_Fato>[])) {
-            if (f.cargaMax > referencia) referencia = f.cargaMax;
-          }
+          final referencia = de;
           if (referencia <= 0) {
             throw RespostaInvalida(
                 'sem carga de referência no histórico para sugerir uma carga.');
           }
-          if (para > referencia * 1.25) {
+          if (para > referencia * 1.10 + 1e-9) {
             throw RespostaInvalida('aumento de carga acima do limite de segurança.');
           }
           saida['alteracao'] = {'cargaAtualKg': de, 'cargaSugeridaKg': para};

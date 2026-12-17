@@ -200,6 +200,10 @@ export function abrirHistorico(arquivo = ':memory:') {
 
   /** Apaga o que o consentimento revogado cobria. */
   function purgar(u, tipo) {
+    if (['historico', 'medidas', 'restricoes'].includes(tipo)) {
+      q('DELETE FROM relatorios WHERE usuario=?').run(u);
+      setEstado(u, 'geracaoPrivacidade', getEstado(u, 'geracaoPrivacidade', 0) + 1);
+    }
     if (tipo === 'historico') {
       for (const t of ['sessoes', 'esforco', 'fichas_versoes', 'planos', 'sugestoes', 'sugestao_treinos',
         'recomendacoes', 'resumos', 'memoria', 'conflitos', 'relatorios']) {
@@ -273,7 +277,7 @@ export function abrirHistorico(arquivo = ':memory:') {
     if (mudancas.length === 0) throw new Invalido('nada para alterar.');
 
     const atual = configBruta(u);
-    if (corpo.baseRevisao != null && atual.revisao > 0 && corpo.baseRevisao !== atual.revisao) {
+    if ((corpo.baseRevisao ?? 0) !== atual.revisao) {
       return { aplicado: false, conflito: true, config: configEfetiva(u, padrao) };
     }
     return tx(() => {
@@ -371,11 +375,15 @@ export function abrirHistorico(arquivo = ':memory:') {
     const situacao = { sessoes: { novos: 0, repetidos: 0, atualizados: 0 }, versoes: { novos: 0, repetidos: 0, atualizados: 0 } };
     const conflitos = [];
     let revogados = [];
-    const planosOk = [];
-    const medidasOk = [];
+
 
     tx(() => {
-      if (corpo.consentimentos) revogados = aplicarConsentimentos(usuario, corpo.consentimentos, agora);
+      // Clientes legados só podem restringir permissões pelo histórico.
+      const negativas = Object.fromEntries(Object.entries(corpo.consentimentos ?? {}).filter(([, v]) => v === false));
+      if (corpo.revisaoAtiva === false) negativas.avaliacaoSemanal = false;
+      if (corpo.medidasAutorizadas === false) negativas.medidas = false;
+      revogados = aplicarConsentimentos(usuario, negativas, agora);
+      if (revogados.length) subirConfig(usuario, {}, agora);
       const cons = consentimentos(usuario);
       const semHistorico = !cons.historico;
 
@@ -416,7 +424,13 @@ export function abrirHistorico(arquivo = ':memory:') {
           continue;
         }
         // Mesma revisão (ficha + data de início), conteúdo diferente: nunca sobrescreve em silêncio.
-        const decisao = resolver[chave];
+        const anterior = q('SELECT * FROM conflitos WHERE usuario=? AND id=?').get(usuario, `versao:${chave}`);
+        const mesmoPar = anterior?.hash_servidor === hServidor && anterior.hash_enviado === hEnviado;
+        if (!resolver[chave] && mesmoPar && anterior.decisao === 'manter_servidor' && anterior.resolvido_em != null) {
+          confirmados.versoes.add(chave);
+          continue;
+        }
+        const decisao = mesmoPar ? resolver[chave] : null;
         if (decisao === 'usar_enviado') {
           q('UPDATE fichas_versoes SET conteudo=? WHERE usuario=? AND ficha_id=? AND desde=?').run(JSON.stringify(v.ficha), usuario, v.fichaId, v.desde);
           q('INSERT OR REPLACE INTO conflitos VALUES (?,?,?,?,?,?,?,?,?)').run(usuario, `versao:${chave}`, 'versao', chave, hServidor, hEnviado, agora, agora, 'usar_enviado');
@@ -430,35 +444,33 @@ export function abrirHistorico(arquivo = ':memory:') {
         }
       }
 
+      // Substituições de coleção são atômicas; omissão não significa exclusão.
       if (temResto && !semHistorico) {
+        for (const p of corpo.planos ?? []) {
+          const e = erroPlano(p);
+          if (e) rejeitar('planos', `${p?.fichaId}:${p?.exercicioId}`, e);
+        }
+        if (cons.medidas) for (const m of corpo.medidas ?? []) {
+          const e = erroMedida(m);
+          if (e) rejeitar('medidas', m?.id, e);
+        }
+      }
+      if (temResto && !semHistorico && !rejeitados.planos.length && !rejeitados.medidas.length) {
         setEstado(usuario, 'fichasAtivas', corpo.fichasAtivas);
         setEstado(usuario, 'musculosConfirmados', ehObjeto(corpo.musculosConfirmados) ? corpo.musculosConfirmados : {});
         setEstado(usuario, 'perfil', corpo.perfil ?? null);
         setEstado(usuario, 'ultimaRevisaoDivisaoMs', Number.isInteger(corpo.ultimaRevisaoDivisaoMs) ? corpo.ultimaRevisaoDivisaoMs : null);
-        q('DELETE FROM planos WHERE usuario=?').run(usuario);
+        if (corpo.planos != null) q('DELETE FROM planos WHERE usuario=?').run(usuario);
         for (const p of corpo.planos ?? []) {
-          const e = erroPlano(p);
-          if (e) { rejeitar('planos', `${p?.fichaId}:${p?.exercicioId}`, e); continue; }
           q('INSERT OR REPLACE INTO planos VALUES (?,?,?,?)').run(usuario, p.fichaId, p.exercicioId, JSON.stringify(p.plano));
-          planosOk.push(p);
+
         }
-      }
-      if (temResto) {
-        // Medidas só existem aqui se o usuário autorizou. Desautorizar apaga.
-        if (corpo.medidasAutorizadas === false && cons.medidas) {
-          aplicarConsentimentos(usuario, { medidas: false }, agora);
-        } else if (corpo.medidasAutorizadas === true && !cons.medidas && !corpo.consentimentos && getEstado(usuario, 'consentimentosEm') == null) {
-          // campo legado: só vale enquanto o usuário nunca decidiu pelos consentimentos (revogar pelo app não é desfeito por reenvio)
-          aplicarConsentimentos(usuario, { medidas: true }, agora);
-        }
-        q('DELETE FROM medidas WHERE usuario=?').run(usuario);
+        if (corpo.medidas != null && cons.medidas) q('DELETE FROM medidas WHERE usuario=?').run(usuario);
         if (consentimentos(usuario).medidas) {
           for (const m of corpo.medidas ?? []) {
-            const e = erroMedida(m);
-            if (e) { rejeitar('medidas', m?.id, e); continue; }
             q('INSERT OR REPLACE INTO medidas VALUES (?,?,?,?,?,?)').run(
               usuario, m.id, m.data, m.pesoKg ?? null, m.gorduraPct ?? null, m.cinturaCm ?? null);
-            medidasOk.push(m.id);
+
           }
         }
       }
@@ -479,9 +491,6 @@ export function abrirHistorico(arquivo = ':memory:') {
           }));
         confirmados.sugestoes.add(g.id);
       }
-      if (typeof corpo.revisaoAtiva === 'boolean' && corpo.revisaoAtiva !== revisaoAtiva(usuario)) {
-        aplicarConsentimentos(usuario, { avaliacaoSemanal: corpo.revisaoAtiva }, agora);
-      }
       if (corpo.declarado != null) {
         setEstado(usuario, 'declarado', { sessoes: corpo.declarado.sessoes, ultimoTreinoMs: corpo.declarado.ultimoTreinoMs ?? null, em: agora });
       }
@@ -498,7 +507,7 @@ export function abrirHistorico(arquivo = ':memory:') {
         sessoes: [...confirmados.sessoes],
         versoes: [...confirmados.versoes],
         sugestoes: [...confirmados.sugestoes],
-        resto: temResto && cons.historico,
+        resto: temResto && cons.historico && !rejeitados.planos.length && !rejeitados.medidas.length,
       },
       rejeitados,
       conflitos,
@@ -528,7 +537,7 @@ export function abrirHistorico(arquivo = ':memory:') {
   });
 
   /** O app pergunta isto antes de enviar: o servidor é o mesmo de sempre, e o que ele tem? */
-  function estadoPublico(u, { detalhe = false } = {}) {
+  function estadoPublico(u, { detalhe = false, inicio = 0 } = {}) {
     const l = linhasMarcadores(u);
     const saida = {
       servidorId, esquema: VERSAO_ESQUEMA, enviadoEm: enviadoEm(u), ...contar(u), revisaoAtiva: revisaoAtiva(u),
@@ -540,7 +549,9 @@ export function abrirHistorico(arquivo = ':memory:') {
       chat: q('SELECT COALESCE(MAX(seq),0) m FROM chat WHERE usuario=?').get(u).m,
     };
     if (detalhe) {
-      saida.ids = Object.fromEntries(Object.entries(l).map(([k, v]) => [k, v.slice(0, MAX_IDS_DETALHE).map((x) => ({ id: x.id, hash: x.hash.slice(0, 16) }))]));
+      if (Object.values(l).some(v => v.length > inicio + MAX_IDS_DETALHE)) saida.proximo = inicio + MAX_IDS_DETALHE;
+      const mantidos = new Map(q("SELECT chave,hash_servidor,hash_enviado FROM conflitos WHERE usuario=? AND decisao='manter_servidor' AND resolvido_em IS NOT NULL").all(u).map(x => [x.chave,x]));
+      saida.ids = Object.fromEntries(Object.entries(l).map(([k, v]) => [k, v.slice(inicio, inicio + MAX_IDS_DETALHE).map((x) => ({ id: x.id, hash: x.hash.slice(0, 16), ...(k === "versoes" && mantidos.get(x.id)?.hash_servidor === x.hash ? { mantido: mantidos.get(x.id).hash_enviado } : {}) }))]));
     }
     return saida;
   }
@@ -712,6 +723,7 @@ export function abrirHistorico(arquivo = ':memory:') {
   };
 
   return {
+    geracaoPrivacidade: (u) => getEstado(u, 'geracaoPrivacidade', 0),
     receber, usuarios, enviadoEm, temHistorico, ultimoTreinoMs, contarSessoes, defasagem, montarPedido, dados, sugestoesDe,
     estadoPublico, conflitosAbertos, revisaoAtiva, definirRevisaoAtiva,
     consentimentos, aplicarConsentimentos, configEfetiva, atualizarConfig,

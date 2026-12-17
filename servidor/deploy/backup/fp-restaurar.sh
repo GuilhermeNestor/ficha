@@ -16,6 +16,9 @@ trap limpar EXIT
 
 age -d -i "$CHAVE" "$ARQ" | zstd -dq | tar -C "$TMP" -xf -
 ( cd "$TMP/fp" && sha256sum -c --quiet MANIFEST.sha256 ) || { echo "MANIFEST não confere"; exit 1; }
+for nome in historico.sqlite tokens.sqlite; do
+  [ -s "$TMP/fp/dados/$nome" ] || { echo "Backup incompleto: $nome"; exit 1; }
+done
 for db in "$TMP"/fp/dados/*.sqlite; do
   node -e '
     const { DatabaseSync } = require("node:sqlite");
@@ -40,16 +43,41 @@ echo "verificação ok: MANIFEST, integrity_check e /status"
 [ "$APLICAR" = "--aplicar" ] || { echo "(nada aplicado; use --aplicar para trocar os dados)"; exit 0; }
 
 ANTES="$FP/dados.antes-restauracao-$(date -u +%Y%m%dT%H%M%SZ)"
+NOVO=$(mktemp -d "$FP/.dados-novos.XXXXXXXX")
+[ ! -e "$ANTES" ] || exit 1
+parado=0
+reverter() {
+  local rc=$?
+  trap - EXIT INT TERM
+  set +e
+  if [ "$parado" = 1 ]; then
+    if [ -d "$ANTES" ]; then
+      systemctl stop fp.service
+      if [ -e "$FP/dados" ]; then mv -T "$FP/dados" "$NOVO"; fi
+      mv -T "$ANTES" "$FP/dados" || echo "Recupere manualmente $ANTES" >&2
+    fi
+    systemctl start fp.service || echo "Verifique fp.service" >&2
+  fi
+  limpar
+  exit "$rc"
+}
+trap reverter EXIT
+trap 'exit 1' INT TERM
+cp -a "$TMP/fp/dados/." "$NOVO/"
+chown -R fp:fp "$NOVO"
+chmod 700 "$NOVO"
+parado=1
 systemctl stop fp.service
-mv "$FP/dados" "$ANTES"
-mkdir -m 700 "$FP/dados"; cp -a "$TMP/fp/dados/." "$FP/dados/"; chown -R fp:fp "$FP/dados"
+mv -T "$FP/dados" "$ANTES"
+mv -T "$NOVO" "$FP/dados"
 systemctl start fp.service
-ok=0; for _ in $(seq 1 50); do curl -fsS http://127.0.0.1:8081/saude >/dev/null 2>&1 && { ok=1; break; }; sleep 0.2; done
-if [ $ok != 1 ]; then
-  echo "API não subiu: ROLLBACK"
-  systemctl stop fp.service; rm -rf "$FP/dados"; mv "$ANTES" "$FP/dados"; systemctl start fp.service
-  exit 1
-fi
+ok=0
+for _ in $(seq 1 50); do
+  curl -fsS http://127.0.0.1:8081/saude >/dev/null 2>&1 && { ok=1; break; }
+  sleep 0.2
+done
+[ "$ok" = 1 ] || { echo "API não subiu: ROLLBACK"; exit 1; }
+parado=0
 ETC="/root/fp-restauracao-etc-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -m 700 "$ETC"; cp -a "$TMP/fp/etc/." "$ETC/"
 echo "restaurado. Dados anteriores em $ANTES (apague depois de conferir)."

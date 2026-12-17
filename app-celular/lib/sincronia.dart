@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'banco.dart' show Json;
@@ -98,18 +99,22 @@ class Sincronizador {
 
   // ---- consentimentos guardados nos ajustes do app ----
   Future<Map<String, bool>> consentimentos() async => {
-        'historico': (await repo.ajuste('ia_consent_historico')) != '0',
-        'medidas': (await repo.ajuste('ia_compartilhar_medidas')) != '0',
+        'historico': (await repo.ajuste('ia_consent_historico')) == '1',
+        'medidas': (await repo.ajuste('ia_compartilhar_medidas')) == '1',
         'restricoes': (await repo.ajuste('ia_consent_restricoes')) == '1',
-        'avaliacaoSemanal': (await repo.ajuste('ia_auto')) != '0',
+        'avaliacaoSemanal': (await repo.ajuste('ia_auto')) == '1',
       };
 
   Future<void> _adotarConsentimentos(Object? c) async {
     if (c is! Map) return;
-    if (c['historico'] is bool) await repo.definirAjuste('ia_consent_historico', c['historico'] ? '1' : '0');
-    if (c['medidas'] is bool) await repo.definirAjuste('ia_compartilhar_medidas', c['medidas'] ? '1' : '0');
-    if (c['restricoes'] is bool) await repo.definirAjuste('ia_consent_restricoes', c['restricoes'] ? '1' : '0');
-    if (c['avaliacaoSemanal'] is bool) await repo.definirAjuste('ia_auto', c['avaliacaoSemanal'] ? '1' : '0');
+    final local = await consentimentos();
+    const chaves = {
+      'historico': 'ia_consent_historico', 'medidas': 'ia_compartilhar_medidas',
+      'restricoes': 'ia_consent_restricoes', 'avaliacaoSemanal': 'ia_auto',
+    };
+    for (final e in chaves.entries) {
+      if (c[e.key] == false && local[e.key] == true) await repo.definirAjuste(e.value, '0');
+    }
   }
 
   RespostaApi _exigir(RespostaApi r, {Set<int> aceitos = const {}}) {
@@ -127,10 +132,16 @@ class Sincronizador {
   /// como enviado além do que já tinha sido confirmado antes da falha.
   Future<ResultadoSync> sincronizarHistorico({bool forcar = false}) async {
     final res = ResultadoSync();
+    if (await repo.ajuste('ia_consent_historico') == null) {
+      throw ErroRede('Confirme as permissões em Personal → Ajustes.');
+    }
+    if ((await repo.ajuste('ia_config_pendente') == '1' || await repo.ajuste('ia_config_revisao') == null) && !await sincronizarConfig()) {
+      throw ErroRede('Confira as permissões em Personal → Ajustes.');
+    }
     final cons = await consentimentos();
     if (!cons['historico']!) {
       // Sem consentimento: nada de treino sai do aparelho. Só os consentimentos vão (para o servidor apagar).
-      await sincronizarConfig(forcarEnvio: true);
+      if ((await repo.ajuste('ia_revogacao_confirmada')) != '1') await sincronizarConfig(forcarEnvio: true);
       return res;
     }
 
@@ -154,22 +165,43 @@ class Sincronizador {
         i * tam >= l.length ? <Json>[] : l.sublist(i * tam, min((i + 1) * tam, l.length));
 
     final declarado = {'sessoes': await repo.totalSessoes(), 'ultimoTreinoMs': await repo.ultimoTreinoMs()};
-    for (var i = 0; i < n; i++) {
-      final ultimo = i == n - 1;
-      final ss = fatia(sessoes, i, tamanhoLote);
-      final vv = fatia(versoes, i, 100);
-      final gg = fatia(sugestoes, i, 100);
+    final fila = <(List<Json>, List<Json>, List<Json>, bool)>[
+      for (var i = 0; i < n; i++)
+        (fatia(sessoes, i, tamanhoLote), fatia(versoes, i, 100), fatia(sugestoes, i, 100), i == n - 1),
+    ];
+    while (fila.isNotEmpty) {
+      final (ss, vv, gg, ultimo) = fila.removeAt(0);
+      final atuais = await consentimentos();
+      if (cons.keys.any((k) => cons[k] != atuais[k])) throw ErroRede('Permissões alteradas. Sincronize de novo.');
       final corpo = <String, Object?>{
         'versao': 1,
         'sessoes': ss,
         'fichasVersoes': vv,
         'sugestoes': gg,
-        if (i == 0) 'consentimentos': cons,
+
         if (decisoes.isNotEmpty && vv.isNotEmpty) 'resolverConflitos': decisoes,
         if (ultimo) 'declarado': declarado,
         if (ultimo && resto != null) ...resto,
       };
-      final r = _exigir(await api.chamar('PUT', '/historico', corpo));
+      final resposta = utf8.encode(jsonEncode(corpo)).length > 512 * 1024
+          ? const RespostaApi(413, null) : await api.chamar('PUT', '/historico', corpo);
+      if (resposta.status == 413) {
+        final nItens = ss.length + vv.length + gg.length;
+        if (ultimo && nItens > 0) {
+          fila.insert(0, (<Json>[], <Json>[], <Json>[], true));
+          fila.insert(0, (ss, vv, gg, false));
+        } else if (nItens > 1) {
+          final a = min(ss.length, nItens ~/ 2);
+          final b = min(vv.length, nItens ~/ 2 - a);
+          final d = nItens ~/ 2 - a - b;
+          fila.insert(0, (ss.sublist(a), vv.sublist(b), gg.sublist(d), ultimo));
+          fila.insert(0, (ss.take(a).toList(), vv.take(b).toList(), gg.take(d).toList(), false));
+        } else {
+          throw ErroRede('Registro ou conjunto de medidas maior que o limite. Envio pendente.');
+        }
+        continue;
+      }
+      final r = _exigir(resposta);
       final c = r.corpo is Map ? r.corpo as Map : const {};
       final conf = c['confirmados'] is Map ? c['confirmados'] as Map : const {};
       Set<String> set(String k) => {for (final x in (conf[k] as List? ?? const [])) '$x'};
@@ -286,19 +318,31 @@ class Sincronizador {
     }
     if (!diferente) return;
 
-    final det = _exigir(await api.chamar('GET', '/historico/estado?detalhe=1', null)).corpo;
-    final ids = det is Map && det['ids'] is Map ? det['ids'] as Map : const {};
+    final ids = <String, List<dynamic>>{};
+    var inicio = 0;
+    while (true) {
+      final caminho = '/historico/estado?detalhe=1${inicio == 0 ? '' : '&inicio=$inicio'}';
+      final det = _exigir(await api.chamar('GET', caminho, null)).corpo;
+      if (det is! Map || det['ids'] is! Map) throw ErroRede('Estado inválido.');
+      (det['ids'] as Map).forEach((k, v) {
+        (ids['$k'] ??= []).addAll(v as List);
+      });
+      final prox = det['proximo'];
+      if (prox == null) break;
+      if (prox is! int || prox <= inicio) throw ErroRede('Página de sincronização inválida.');
+      inicio = prox;
+    }
     final prefixo = {'sessoes': 'sessao', 'versoes': 'versao', 'medidas': 'medida', 'sugestoes': 'sugestao'};
     final inv = <String>[];
     for (final tipo in prefixo.keys) {
       final noServidor = {
-        for (final x in (ids[tipo] as List? ?? const [])) if (x is Map) '${x['id']}': '${x['hash']}',
+        for (final x in (ids[tipo] ?? const [])) if (x is Map) '${x['id']}': '${x['hash']}',
       };
-      final cheio = noServidor.length >= 5000; // o servidor limita o detalhe: não conclua "ausente"
+      final mantidos = {for (final x in ids[tipo] ?? const []) if (x is Map && x['mantido'] != null) '${x['id']}': x['mantido']};
       (locais[tipo] ?? const {}).forEach((idLocal, hashLocal) {
         final h = noServidor[idLocal];
-        final falta = h == null && !cheio;
-        final difere = h != null && !hashLocal.startsWith(h);
+        final falta = h == null;
+        final difere = h != null && !hashLocal.startsWith(h) && mantidos[idLocal] != hashLocal;
         if (falta || difere) inv.add('${prefixo[tipo]}:$idLocal');
       });
     }
@@ -314,6 +358,7 @@ class Sincronizador {
   /// Envia a config do app (revisão semanal + consentimentos). 409 -> adota a efetiva do servidor.
   /// Devolve true se o servidor ficou igual ao app.
   Future<bool> sincronizarConfig({bool forcarEnvio = false}) async {
+    if (await repo.ajuste('ia_consent_historico') == null) return false;
     final pendente = (await repo.ajuste('ia_config_pendente')) == '1';
     if (!pendente && !forcarEnvio && (await repo.ajuste('ia_config_revisao')) != null) return true;
     final cons = await consentimentos();
@@ -321,20 +366,24 @@ class Sincronizador {
     final corpo = <String, Object?>{
       'revisaoAtiva': cons['avaliacaoSemanal'],
       'consentimentos': cons,
-      if (base != null) 'baseRevisao': base,
+      'baseRevisao': base ?? 0,
     };
     final r = _exigir(await api.chamar('PUT', '/automatico/config', corpo), aceitos: {409});
     final c = r.corpo is Map ? r.corpo as Map : const {};
     if (c['revisao'] is int) await repo.definirAjuste('ia_config_revisao', '${c['revisao']}');
     if (r.status == 409) {
       // Outro aparelho/servidor decidiu antes: vale a configuração efetiva do servidor.
-      if (c['revisaoAtiva'] is bool) await repo.definirAjuste('ia_auto', c['revisaoAtiva'] ? '1' : '0');
       await _adotarConsentimentos(c['consentimentos']);
-      await repo.definirAjuste('ia_config_pendente', '0');
+      final precisaRevogar = c['consentimentos'] is Map &&
+          cons.keys.any((k) => cons[k] == false && c['consentimentos'][k] == true);
+      await repo.definirAjuste('ia_config_pendente', precisaRevogar ? '1' : '0');
       await repo.definirAjuste('ia_config_conflito', '1');
       return false;
     }
     await repo.definirAjuste('ia_config_pendente', '0');
+    final url = await repo.ajuste('ia_url');
+    if (url != null) await repo.definirAjuste('ia_revisao_servidor', url);
+    await repo.definirAjuste('ia_revogacao_confirmada', cons['historico'] == false ? '1' : '0');
     await repo.definirAjuste('ia_config_conflito', null);
     if (c['proximaAnalise'] is String) await repo.definirAjuste('ia_auto_proxima', c['proximaAnalise'] as String);
     return true;
@@ -353,8 +402,7 @@ class Sincronizador {
     // Se o servidor tem uma configuração mais nova e o app não tem mudança pendente, adota.
     final c = r.corpo is Map && (r.corpo as Map)['config'] is Map ? (r.corpo as Map)['config'] as Map : null;
     final local = int.tryParse(await repo.ajuste('ia_config_revisao') ?? '') ?? -1;
-    if (c != null && c['revisao'] is int && (c['revisao'] as int) > local && (await repo.ajuste('ia_config_pendente')) != '1') {
-      if (c['revisaoAtiva'] is bool) await repo.definirAjuste('ia_auto', c['revisaoAtiva'] ? '1' : '0');
+    if (await repo.ajuste('ia_consent_historico') != null && c != null && c['revisao'] is int && (c['revisao'] as int) > local && (await repo.ajuste('ia_config_pendente')) != '1') {
       await _adotarConsentimentos(c['consentimentos']);
       await repo.definirAjuste('ia_config_revisao', '${c['revisao']}');
     }

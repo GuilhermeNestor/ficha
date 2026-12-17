@@ -769,6 +769,36 @@ class _TelaInicialState extends State<TelaInicial>
                   ),
                 ),
                 const SizedBox(height: 8),
+                if (ponte.divergencia case DivergenciaRelogio conflito)
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.compare_arrows),
+                    label: const Text('Resolver fichas diferentes'),
+                    onPressed: () async {
+                      final escolha = await showDialog<bool>(
+                        context: context,
+                        builder: (ctx) => AlertDialog(
+                          title: const Text('Qual versão manter?'),
+                          content: SingleChildScrollView(child: Text(
+                            'Fichas divergentes no relógio:\n${conflito.nomes.join('\n')}\n\n'
+                            'Usar relógio substitui os exercícios dessas fichas e mantém as demais do celular. '
+                            'Usar celular envia as fichas do telefone na próxima sincronização.')),
+                          actions: [
+                            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+                            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Usar relógio')),
+                            FilledButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Usar celular')),
+                          ],
+                        ),
+                      );
+                      if (escolha == null || !mounted) return;
+                      try {
+                        await ponte.resolverFichas(conflito, escolha);
+                        await _carregar();
+                      } catch (_) {
+                        if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Não foi possível aplicar. Sincronize novamente.')));
+                      }
+                    },
+                  ),
                 _pareamentoRelogio(ponte),
               ],
             ),

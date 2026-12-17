@@ -72,7 +72,7 @@ async function agenteFalso(porta, { aoRevisar } = {}) {
     let texto;
     if (corpo.input.startsWith('Revisão semanal')) {
       const pedido = JSON.parse(corpo.input.slice(corpo.input.indexOf('\n') + 1));
-      const h = await chamarMcp('historico_do_exercicio', { exercicio: 'ex1', limite: 2 });
+      const h = await chamarMcp('historico_do_exercicio', { exercicio: 'ex1', limite: 2, fpExecucao: corpo.instructions.match(/fpExecucao=([a-f0-9-]+)/)?.[1] });
       const resp = aoRevisar ? aoRevisar(pedido, h) : (() => {
         const r = responderMock(pedido);
         delete r.demonstracao;
@@ -81,7 +81,7 @@ async function agenteFalso(porta, { aoRevisar } = {}) {
       })();
       texto = JSON.stringify(resp);
     } else {
-      const r = await chamarMcp('historico_do_exercicio', { exercicio: 'SUPINO RETO', limite: 2 });
+      const r = await chamarMcp('historico_do_exercicio', { exercicio: 'SUPINO RETO', limite: 2, fpExecucao: corpo.instructions.match(/fpExecucao=([a-f0-9-]+)/)?.[1] });
       texto = `Pelas ferramentas: ${r.totalSessoes} sessões de supino; primeira em ${r.primeiraSessao.data} (${r.primeiraSessao.sessaoId}).`;
     }
     const corpoResp = JSON.stringify({ output: [{ type: 'message', content: [{ type: 'output_text', text: texto }] }], usage: { input_tokens: 1200, output_tokens: 300 } });
@@ -484,7 +484,7 @@ test('desligar a revisão no celular cancela os próximos disparos (inclusive ao
   assert.equal(h.e.chamadas, 0, 'desligada: não chama o modelo');
   // religa na terça: a semana de 29/11 NÃO roda atrasada
   t = TER;
-  await s.req('PUT', '/automatico/config', { revisaoAtiva: true });
+  await s.req('PUT', '/automatico/config', { baseRevisao: 1, revisaoAtiva: true });
   await s.app.automatico.verificar();
   assert.equal(h.e.chamadas, 0, 'a semana perdida não roda depois');
   t = SUN2;
